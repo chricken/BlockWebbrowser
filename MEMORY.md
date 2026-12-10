@@ -12,5 +12,5 @@
 ## Architektur-Entscheidungen
 - **Modulare Struktur**: Jedes Feature ist ein eigenes Crate unter `crates/` und implementiert das `BrowserModule`-Trait aus `browser-core`.
 - **Kommunikation**: Module laufen in eigenen tokio-Tasks und tauschen `BrowserMessage`-Enums über `tokio::sync::mpsc`-Channels aus (kein HTTP, schneller).
-- **Framer arbeitet mit Virtual DOM**: HTML wird via html5ever in `VNode`-Bäume geparst, nicht direkt gerendert.
+- **Framer arbeitet mit ObjectDOM** (früher "virtuelles DOM"): HTML wird via html5ever in ein `ObjectDocument` geparst. Jedes Element ist ein Objekt mit einmaliger ID, `ElementKind` (head, body, title, div, p, header, footer, main, nav, generic) und Kindern. Anzeige als Baum (├── └──) in der GUI.
 - **GUI**: iced 0.13; externe Modul-Antworten gelangen über `Task::stream` (tokio-stream ReceiverStream) in die App.

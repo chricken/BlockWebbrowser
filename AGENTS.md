@@ -24,6 +24,7 @@ Ich möchte, dass alle Funktionen (Lesezeichenmanagement, History-Management, et
 ### Framer (DOM)
 In der ersten Version soll das Programm nur ein DOM-Renderer Modul haben. Wir nennen ihn Framer. Dieser soll eine DOM-Struktur rendern und darstellen.
 Das Besondere: Der Framer soll mit einem Virtuellen DOM arbeiten. Das heißt, das DOM wird übersetzt in verschachtelte Objekte, die beim Rendern iteriert werden.
+Hinweis: Das virtuelle DOM soll künftig "ObjectDOM" heißen. Jedes Element ist ein Objekt mit einmaliger ID, Typ und Kindern (siehe MEMORY.md).
 
 ### Adressleiste
 Die Adressleiste soll einfach ein Eingabefeld sein, das den gewünschten Pfad entgegen nimmt, die Adresse abfragt und den resultierenden Code an den Framer übergibt.

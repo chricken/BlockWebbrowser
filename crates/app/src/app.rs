@@ -42,7 +42,7 @@ impl App {
         // Framer als Hintergrund-Task starten
         let framer_task = Task::perform(
             async move {
-                Framer.run(rx_framer, tx_app).await;
+                Framer::new().run(rx_framer, tx_app).await;
             },
             |_| Message::Noop,
         )
@@ -117,7 +117,10 @@ impl App {
         .spacing(10);
 
         let status = text(&self.status);
-        let content = scrollable(text(&self.vdom_output)).height(iced::Length::Fill);
+        let content = scrollable(
+            text(&self.vdom_output).font(iced::Font::MONOSPACE),
+        )
+        .height(iced::Length::Fill);
 
         container(column![addr_bar, status, content].spacing(10))
             .padding(20)
