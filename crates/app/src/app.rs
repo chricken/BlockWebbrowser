@@ -451,9 +451,15 @@ fn view_window<'a>(
     url_input: &'a str,
     history: &'a [HistoryEntry],
 ) -> Element<'a, Message> {
-    // Anfasser: gerasterte Fläche, oben oder links
+    // Anfasser: gerasterte Fläche, oben oder links, nimmt die ganze Höhe/Breite ein
+    let (handle_width, handle_height) = match win.handle_side {
+        HandleSide::Top => (Length::Fill, Length::Shrink),
+        HandleSide::Left => (Length::Fixed(18.0), Length::Fill),
+    };
     let handle = mouse_area(
         container(grip_pattern(win.handle_side))
+            .width(handle_width)
+            .height(handle_height)
             .padding(4)
             .style(|theme: &iced::Theme| container::Style {
                 border: Border {
@@ -466,11 +472,16 @@ fn view_window<'a>(
     )
     .on_press(Message::StartDrag(win.id.clone()));
 
-    // Kopfzeile: nur Schließen-Button (X) rechts oben, kein Titel
+    // Kopfzeile: Titel links, Schließen-Button (X) rechts oben
     let close_btn = iced::widget::button(text("X").size(12))
         .on_press(Message::CloseWindow(win.id.clone()))
         .padding(2);
-    let header = row![iced::widget::horizontal_space(), close_btn].padding(iced::Padding {
+    let header = row![
+        text(&win.title).size(12),
+        iced::widget::horizontal_space(),
+        close_btn,
+    ]
+    .padding(iced::Padding {
         top: 2.0,
         right: 6.0,
         bottom: 2.0,
