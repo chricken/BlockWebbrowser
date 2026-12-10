@@ -22,6 +22,7 @@ impl BrowserModule for AddressBar {
         while let Some(msg) = rx.recv().await {
             match msg {
                 BrowserMessage::Navigate { url } => {
+                    let url = normalize_url(&url);
                     match fetch_url(&url).await {
                         Ok(html) => {
                             let _ = tx.send(BrowserMessage::RenderHtml { html }).await;
@@ -45,5 +46,32 @@ impl BrowserModule for AddressBar {
                 _ => {}
             }
         }
+    }
+}
+
+/// Fügt `http://` voran, wenn kein Protokoll angegeben wurde.
+fn normalize_url(url: &str) -> String {
+    let url = url.trim();
+    if url.contains("://") {
+        url.to_string()
+    } else {
+        format!("http://{}", url)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_url;
+
+    #[test]
+    fn adds_http_when_missing() {
+        assert_eq!(normalize_url("example.com"), "http://example.com");
+        assert_eq!(normalize_url("  example.com/path "), "http://example.com/path");
+    }
+
+    #[test]
+    fn keeps_existing_protocol() {
+        assert_eq!(normalize_url("https://example.com"), "https://example.com");
+        assert_eq!(normalize_url("http://example.com"), "http://example.com");
     }
 }
