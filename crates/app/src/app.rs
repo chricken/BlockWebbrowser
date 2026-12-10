@@ -342,6 +342,9 @@ impl App {
             event::Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 Some(Message::CursorMoved(position.x, position.y))
             }
+            event::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                Some(Message::ReleaseDrag)
+            }
             event::Event::Window(window::Event::Resized(size)) => {
                 Some(Message::WindowResized(size.width, size.height))
             }
@@ -352,18 +355,42 @@ impl App {
 
 /// Rendert ein dough-Fenster: Anfasser (gerastert) oben oder links,
 /// darunter der Inhalt. Der Anfasser löst Drag aus.
+/// Ein einzelner Raster-Punkt des Anfassers (gezeichnetes Quadrat, font-unabhängig).
+fn grip_dot<'a>() -> container::Container<'a, Message> {
+    container(text(""))
+        .width(Length::Fixed(3.0))
+        .height(Length::Fixed(3.0))
+        .style(|t: &iced::Theme| container::Style {
+            background: Some(iced::Background::Color(t.palette().text)),
+            ..container::Style::default()
+        })
+}
+
+/// Gerasterter Anfasser: Punktraster (oben: 2 Zeilen, links: 2 Spalten).
+fn grip_pattern<'a>(side: HandleSide) -> Element<'a, Message> {
+    let dot = grip_dot;
+    match side {
+        HandleSide::Top => column![
+            row![dot(), dot(), dot(), dot(), dot(), dot()].spacing(3),
+            row![dot(), dot(), dot(), dot(), dot(), dot()].spacing(3),
+        ]
+        .spacing(3)
+        .into(),
+        HandleSide::Left => row![
+            column![dot(), dot(), dot(), dot(), dot(), dot()].spacing(3),
+            column![dot(), dot(), dot(), dot(), dot(), dot()].spacing(3),
+        ]
+        .spacing(3)
+        .into(),
+    }
+}
+
 fn view_window<'a>(win: &'a WindowState, url_input: &'a str) -> Element<'a, Message> {
     // Anfasser: gerasterte Fläche, oben oder links
-    let (grip_label, grip_width) = match win.handle_side {
-        HandleSide::Top => ("⠿ ⠿ ⠿ ⠿ ⠿", Length::Fill),
-        HandleSide::Left => ("⠿\n⠿\n⠿\n⠿\n⠿\n⠿", Length::Fixed(18.0)),
-    };
     let handle = mouse_area(
-        container(text(grip_label).size(12))
-            .width(grip_width)
+        container(grip_pattern(win.handle_side))
             .padding(4)
             .style(|theme: &iced::Theme| container::Style {
-                background: Some(iced::Background::Color(theme.palette().primary)),
                 border: Border {
                     color: theme.palette().text,
                     width: 1.0,
@@ -372,19 +399,13 @@ fn view_window<'a>(win: &'a WindowState, url_input: &'a str) -> Element<'a, Mess
                 ..container::Style::default()
             }),
     )
-    .on_press(Message::StartDrag(win.id.clone()))
-    .on_release(Message::ReleaseDrag);
+    .on_press(Message::StartDrag(win.id.clone()));
 
-    // Kopfzeile mit Titel und Schließen-Button (✕) rechts oben
-    let close_btn = iced::widget::button(text("✕").size(12))
+    // Kopfzeile: nur Schließen-Button (X) rechts oben, kein Titel
+    let close_btn = iced::widget::button(text("X").size(12))
         .on_press(Message::CloseWindow(win.id.clone()))
         .padding(2);
-    let header = row![
-        text(&win.title).size(12),
-        iced::widget::horizontal_space(),
-        close_btn,
-    ]
-    .padding(iced::Padding {
+    let header = row![iced::widget::horizontal_space(), close_btn].padding(iced::Padding {
         top: 2.0,
         right: 6.0,
         bottom: 2.0,
