@@ -108,7 +108,7 @@ impl App {
         }
     }
 
-    pub fn view(&self) -> Element<Message> {
+    pub fn view(&self) -> Element<'_, Message> {
         let addr_bar = row![
             text_input("URL eingeben...", &self.url_input)
                 .on_input(Message::UrlInputChanged)
