@@ -44,10 +44,9 @@ impl BrowserModule for Framer {
             match msg {
                 BrowserMessage::RenderHtml { html } => {
                     document = parse_html(&html);
+                    let json = serde_json::to_string(&document).unwrap_or_default();
                     let _ = tx
-                        .send(BrowserMessage::VdomRendered {
-                            content: document.to_tree_string(),
-                        })
+                        .send(BrowserMessage::VdomRendered { content: json })
                         .await;
                     let _ = tx.send(BrowserMessage::VdomUpdated).await;
                 }

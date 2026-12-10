@@ -29,17 +29,23 @@ fn convert_node(handle: &Handle, doc: &mut ObjectDocument, parent_id: u64) {
         }
         NodeData::Element { name, attrs, .. } => {
             let tag = name.local.to_string();
-            let attributes: Vec<(String, String)> = attrs.borrow().iter()
-                .map(|a| (a.name.local.to_string(), a.value.to_string()))
-                .collect();
-            let element = DomElement {
-                id: 0, // wird von append_child vergeben
-                kind: ElementKind::from_tag(&tag),
-                attributes,
-                children: Vec::new(),
-            };
-            let id = doc.append_child(parent_id, DomNode::Element(element));
-            convert_children(handle, doc, id);
+            match ElementKind::from_tag(&tag) {
+                Some(kind) => {
+                    let attributes: Vec<(String, String)> = attrs.borrow().iter()
+                        .map(|a| (a.name.local.to_string(), a.value.to_string()))
+                        .collect();
+                    let element = DomElement {
+                        id: 0, // wird von append_child vergeben
+                        kind,
+                        attributes,
+                        children: Vec::new(),
+                    };
+                    let id = doc.append_child(parent_id, DomNode::Element(element));
+                    convert_children(handle, doc, id);
+                }
+                // Nicht unterstützte Tags ignorieren: Kinder rutschen an den Parent
+                None => convert_children(handle, doc, parent_id),
+            }
         }
         NodeData::Text { contents } => {
             let text = contents.borrow().to_string();
@@ -60,7 +66,9 @@ mod tests {
     fn parses_html_into_object_dom() {
         let doc = parse_html("<html><head><title>T</title></head><body><p>Hello</p></body></html>");
         let tree = doc.to_tree_string();
-        assert!(tree.contains("<html>"), "{}", tree);
+        // <html> ist nicht unterstützt und wird ignoriert, head/body rutschen hoch
+        assert!(!tree.contains("<html>"), "{}", tree);
+        assert!(tree.contains("<head>"), "{}", tree);
         assert!(tree.contains("<title>"), "{}", tree);
         assert!(tree.contains("<p>"), "{}", tree);
         assert!(tree.contains("\"Hello\""), "{}", tree);
@@ -72,6 +80,15 @@ mod tests {
     fn known_tags_get_kinds() {
         let doc = parse_html("<body><nav></nav><main></main></body>");
         assert!(doc.to_tree_string().contains("<nav>"));
-        let _ = ElementKind::from_tag("footer");
+        assert!(ElementKind::from_tag("footer").is_some());
+    }
+
+    #[test]
+    fn unsupported_tags_are_ignored_but_children_kept() {
+        let doc = parse_html("<body><span><p>Text</p></span></body>");
+        let tree = doc.to_tree_string();
+        assert!(!tree.contains("<span>"), "{}", tree);
+        assert!(tree.contains("<p>"), "{}", tree);
+        assert!(tree.contains("\"Text\""), "{}", tree);
     }
 }

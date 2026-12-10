@@ -106,6 +106,7 @@ dependencies = [
  "browser-core",
  "framer",
  "iced",
+ "serde_json",
  "tokio",
  "tokio-stream",
 ]
@@ -1160,6 +1161,7 @@ dependencies = [
  "html5ever",
  "markup5ever_rcdom",
  "serde",
+ "serde_json",
  "tokio",
 ]
 

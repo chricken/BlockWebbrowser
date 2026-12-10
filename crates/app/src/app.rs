@@ -1,8 +1,8 @@
 use address_bar::AddressBar;
 use browser_core::{BrowserMessage, BrowserModule};
-use framer::Framer;
+use framer::{DomElement, DomNode, Framer, ObjectDocument};
 use iced::widget::{column, container, row, scrollable, text, text_input};
-use iced::{Element, Subscription, Task};
+use iced::{Border, Element, Length, Subscription, Task};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::StreamExt;
@@ -10,7 +10,7 @@ use tokio_stream::StreamExt;
 pub struct App {
     url_input: String,
     status: String,
-    vdom_output: String,
+    document: Option<ObjectDocument>,
     tx_bar: mpsc::Sender<BrowserMessage>,
 }
 
@@ -62,7 +62,7 @@ impl App {
         let app = Self {
             url_input: String::new(),
             status: "Bereit".to_string(),
-            vdom_output: "Noch keine Seite geladen.".to_string(),
+            document: None,
             tx_bar,
         };
 
@@ -81,7 +81,7 @@ impl App {
                     return Task::none();
                 }
                 self.status = format!("Lade {}...", url);
-                self.vdom_output = String::new();
+                self.document = None;
 
                 let tx = self.tx_bar.clone();
                 Task::perform(
@@ -93,7 +93,7 @@ impl App {
                 .discard()
             }
             Message::VdomRendered(content) => {
-                self.vdom_output = content;
+                self.document = serde_json::from_str::<ObjectDocument>(&content).ok();
                 Task::none()
             }
             Message::LoadFinished { url, success } => {
@@ -117,10 +117,13 @@ impl App {
         .spacing(10);
 
         let status = text(&self.status);
-        let content = scrollable(
-            text(&self.vdom_output).font(iced::Font::MONOSPACE),
-        )
-        .height(iced::Length::Fill);
+
+        let content: Element<'_, Message> = match &self.document {
+            Some(doc) => scrollable(view_element(&doc.root)).height(Length::Fill).into(),
+            None => scrollable(text("Noch keine Seite geladen."))
+                .height(Length::Fill)
+                .into(),
+        };
 
         container(column![addr_bar, status, content].spacing(10))
             .padding(20)
@@ -130,4 +133,27 @@ impl App {
     pub fn subscription(&self) -> Subscription<Message> {
         Subscription::none()
     }
+}
+
+/// Rendert ein ObjectDOM-Element als Kasten: Rahmen + Padding,
+/// innen Tagname, ID und Klasse als Text, Kinder verschachtelt.
+fn view_element(el: &DomElement) -> Element<'_, Message> {
+    let label = format!("<{} >  id={}  class={:?}", el.kind.tag_name(), el.id, el.kind);
+    let mut col = column![text(label)].spacing(4).padding(8);
+    for child in &el.children {
+        match child {
+            DomNode::Element(child_el) => col = col.push(view_element(child_el)),
+            DomNode::Text(t) => col = col.push(text(t.trim().to_string())),
+        }
+    }
+    container(col)
+        .style(|theme| container::Style {
+            border: Border {
+                color: theme.palette().text,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
 }

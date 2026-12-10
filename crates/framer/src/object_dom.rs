@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 /// Unterstützte Element-Typen – jedes Element ist ein solches Objekt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ElementKind {
+    /// Wurzel des ObjectDocument (intern, kein HTML-Tag)
+    Root,
     Head,
     Body,
     Title,
@@ -12,28 +14,28 @@ pub enum ElementKind {
     Footer,
     Main,
     Nav,
-    /// Alle anderen Tags (z. B. <span>, <a>)
-    Generic(String),
 }
 
 impl ElementKind {
-    pub fn from_tag(tag: &str) -> Self {
+    /// Liefert den Element-Typ für unterstützte Tags, sonst None (Tag wird ignoriert).
+    pub fn from_tag(tag: &str) -> Option<Self> {
         match tag {
-            "head" => ElementKind::Head,
-            "body" => ElementKind::Body,
-            "title" => ElementKind::Title,
-            "div" => ElementKind::Div,
-            "p" => ElementKind::P,
-            "header" => ElementKind::Header,
-            "footer" => ElementKind::Footer,
-            "main" => ElementKind::Main,
-            "nav" => ElementKind::Nav,
-            other => ElementKind::Generic(other.to_string()),
+            "head" => Some(ElementKind::Head),
+            "body" => Some(ElementKind::Body),
+            "title" => Some(ElementKind::Title),
+            "div" => Some(ElementKind::Div),
+            "p" => Some(ElementKind::P),
+            "header" => Some(ElementKind::Header),
+            "footer" => Some(ElementKind::Footer),
+            "main" => Some(ElementKind::Main),
+            "nav" => Some(ElementKind::Nav),
+            _ => None,
         }
     }
 
     pub fn tag_name(&self) -> String {
         match self {
+            ElementKind::Root => "#document".to_string(),
             ElementKind::Head => "head".to_string(),
             ElementKind::Body => "body".to_string(),
             ElementKind::Title => "title".to_string(),
@@ -43,7 +45,6 @@ impl ElementKind {
             ElementKind::Footer => "footer".to_string(),
             ElementKind::Main => "main".to_string(),
             ElementKind::Nav => "nav".to_string(),
-            ElementKind::Generic(tag) => tag.clone(),
         }
     }
 }
@@ -77,7 +78,7 @@ impl ObjectDocument {
         Self {
             root: DomElement {
                 id: 0,
-                kind: ElementKind::Generic("#document".to_string()),
+                kind: ElementKind::Root,
                 attributes: Vec::new(),
                 children: Vec::new(),
             },
@@ -155,9 +156,10 @@ mod tests {
 
     #[test]
     fn element_kinds_from_tags() {
-        assert_eq!(ElementKind::from_tag("div"), ElementKind::Div);
-        assert_eq!(ElementKind::from_tag("nav"), ElementKind::Nav);
-        assert_eq!(ElementKind::from_tag("span"), ElementKind::Generic("span".to_string()));
+        assert_eq!(ElementKind::from_tag("div"), Some(ElementKind::Div));
+        assert_eq!(ElementKind::from_tag("nav"), Some(ElementKind::Nav));
+        assert_eq!(ElementKind::from_tag("span"), None);
+        assert_eq!(ElementKind::from_tag("a"), None);
     }
 
     #[test]
