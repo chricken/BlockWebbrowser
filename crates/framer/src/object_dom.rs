@@ -57,9 +57,10 @@ pub enum DomNode {
 }
 
 /// Ein Element-Objekt im ObjectDOM: einmalige ID, Typ, Attribute, Kinder.
+/// Die ID stammt aus dem HTML-id-Attribut oder wird als "blck_N" generiert.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DomElement {
-    pub id: u64,
+    pub id: String,
     pub kind: ElementKind,
     pub attributes: Vec<(String, String)>,
     pub children: Vec<DomNode>,
@@ -77,7 +78,7 @@ impl ObjectDocument {
     pub fn new() -> Self {
         Self {
             root: DomElement {
-                id: 0,
+                id: "blck_0".to_string(),
                 kind: ElementKind::Root,
                 attributes: Vec::new(),
                 children: Vec::new(),
@@ -86,16 +87,22 @@ impl ObjectDocument {
         }
     }
 
-    /// vergibt eine einmalige ID und hängt ein Kind an ein Element an
-    pub fn append_child(&mut self, parent_id: u64, node: DomNode) -> u64 {
-        let id = self.next_id;
-        self.next_id += 1;
+    /// Hängt ein Kind an ein Element an. Fehlt die ID (kein id-Attribut),
+    /// wird eine neue mit "blck_"-Präfix vergeben. Gibt die ID zurück.
+    pub fn append_child(&mut self, parent_id: &str, node: DomNode) -> String {
         let node = match node {
             DomNode::Element(mut el) => {
-                el.id = id;
+                if el.id.is_empty() {
+                    el.id = format!("blck_{}", self.next_id);
+                    self.next_id += 1;
+                }
                 DomNode::Element(el)
             }
             other => other,
+        };
+        let id = match &node {
+            DomNode::Element(el) => el.id.clone(),
+            _ => String::new(),
         };
         append_to(&mut self.root, parent_id, node);
         id
@@ -115,7 +122,7 @@ impl Default for ObjectDocument {
     }
 }
 
-fn append_to(element: &mut DomElement, target_id: u64, node: DomNode) {
+fn append_to(element: &mut DomElement, target_id: &str, node: DomNode) {
     if element.id == target_id {
         element.children.push(node);
         return;
@@ -134,7 +141,7 @@ fn render_node(node: &DomNode, prefix: &str, is_last: bool, out: &mut String) {
             let attrs = el.attributes.iter()
                 .map(|(k, v)| format!(" {}=\"{}\"", k, v))
                 .collect::<String>();
-            out.push_str(&format!("{}{}[#{}] <{}>{}\n", prefix, connector, el.id, el.kind.tag_name(), attrs));
+            out.push_str(&format!("{}{}[{}] <{}>{}\n", prefix, connector, el.id, el.kind.tag_name(), attrs));
             let child_prefix = format!("{}{}", prefix, if is_last { "    " } else { "│   " });
             let count = el.children.len();
             for (i, child) in el.children.iter().enumerate() {
@@ -165,22 +172,23 @@ mod tests {
     #[test]
     fn document_assigns_unique_ids_and_renders_tree() {
         let mut doc = ObjectDocument::new();
-        let body_id = doc.append_child(0, DomNode::Element(DomElement {
-            id: 0,
+        let body_id = doc.append_child("blck_0", DomNode::Element(DomElement {
+            id: String::new(),
             kind: ElementKind::Body,
             attributes: vec![],
             children: vec![],
         }));
-        let p_id = doc.append_child(body_id, DomNode::Element(DomElement {
-            id: 0,
+        let p_id = doc.append_child(&body_id, DomNode::Element(DomElement {
+            id: "mein-p".to_string(),
             kind: ElementKind::P,
             attributes: vec![],
             children: vec![DomNode::Text("Hallo".to_string())],
         }));
-        assert_ne!(body_id, p_id);
+        assert_eq!(body_id, "blck_1");
+        assert_eq!(p_id, "mein-p");
         let tree = doc.to_tree_string();
         assert!(tree.contains("<body>"), "{}", tree);
-        assert!(tree.contains("<p>"), "{}", tree);
+        assert!(tree.contains("[mein-p] <p>"), "{}", tree);
         assert!(tree.contains("└── \"Hallo\""), "{}", tree);
     }
 }

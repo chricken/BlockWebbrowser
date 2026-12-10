@@ -11,17 +11,17 @@ pub fn parse_html(html: &str) -> ObjectDocument {
         .unwrap();
 
     let mut doc = ObjectDocument::new();
-    convert_children(&dom.document, &mut doc, 0);
+    convert_children(&dom.document, &mut doc, "blck_0");
     doc
 }
 
-fn convert_children(handle: &Handle, doc: &mut ObjectDocument, parent_id: u64) {
+fn convert_children(handle: &Handle, doc: &mut ObjectDocument, parent_id: &str) {
     for child in handle.children.borrow().iter() {
         convert_node(child, doc, parent_id);
     }
 }
 
-fn convert_node(handle: &Handle, doc: &mut ObjectDocument, parent_id: u64) {
+fn convert_node(handle: &Handle, doc: &mut ObjectDocument, parent_id: &str) {
     let node = handle;
     match &node.data {
         NodeData::Document => {
@@ -34,14 +34,19 @@ fn convert_node(handle: &Handle, doc: &mut ObjectDocument, parent_id: u64) {
                     let attributes: Vec<(String, String)> = attrs.borrow().iter()
                         .map(|a| (a.name.local.to_string(), a.value.to_string()))
                         .collect();
+                    // ID aus dem id-Attribut übernehmen, sonst leer (wird zu blck_N)
+                    let id = attributes.iter()
+                        .find(|(k, _)| k == "id")
+                        .map(|(_, v)| v.clone())
+                        .unwrap_or_default();
                     let element = DomElement {
-                        id: 0, // wird von append_child vergeben
+                        id,
                         kind,
                         attributes,
                         children: Vec::new(),
                     };
                     let id = doc.append_child(parent_id, DomNode::Element(element));
-                    convert_children(handle, doc, id);
+                    convert_children(handle, doc, &id);
                 }
                 // Nicht unterstützte Tags ignorieren: Kinder rutschen an den Parent
                 None => convert_children(handle, doc, parent_id),
@@ -72,8 +77,17 @@ mod tests {
         assert!(tree.contains("<title>"), "{}", tree);
         assert!(tree.contains("<p>"), "{}", tree);
         assert!(tree.contains("\"Hello\""), "{}", tree);
-        // IDs sind eindeutig vergeben
-        assert!(tree.contains("[#1]"), "{}", tree);
+        // IDs werden als blck_N vergeben
+        assert!(tree.contains("[blck_1]"), "{}", tree);
+    }
+
+    #[test]
+    fn id_comes_from_id_attribute() {
+        let doc = parse_html("<body><div id=\"main\"><p>Hi</p></div><p>Zwei</p></body>");
+        let tree = doc.to_tree_string();
+        assert!(tree.contains("[main] <div>"), "{}", tree);
+        // das <p> ohne id-Attribut bekommt eine blck_-ID
+        assert!(tree.contains("[blck_"), "{}", tree);
     }
 
     #[test]
