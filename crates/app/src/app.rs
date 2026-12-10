@@ -117,7 +117,7 @@ impl App {
                             allowed_edges: all_edges.clone(),
                             handle_side: HandleSide::Left,
                             width: 320.0,
-                            height: 48.0,
+                            height: 72.0,
                         })
                         .await;
                     let _ = tx_dough
@@ -127,7 +127,7 @@ impl App {
                             allowed_edges: all_edges,
                             handle_side: HandleSide::Left,
                             width: 320.0,
-                            height: 160.0,
+                            height: 320.0,
                         })
                         .await;
                 }
@@ -550,7 +550,9 @@ fn view_window<'a>(
     let content: Element<'a, Message> = if win.id == "address-bar" {
         row![text_input("URL eingeben...", url_input)
             .on_input(Message::UrlInputChanged)
-            .on_submit(Message::UrlSubmitted)]
+            .on_submit(Message::UrlSubmitted)
+            .size(16)
+            .padding(10)]
         .spacing(10)
         .padding(8)
         .into()
