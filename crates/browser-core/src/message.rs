@@ -22,6 +22,14 @@ pub enum BrowserMessage {
         title: String,
         allowed_edges: Vec<DockEdge>,
         handle_side: HandleSide,
+        width: f32,
+        height: f32,
+    },
+    /// App → dough: Fenstergröße ändern (Resize-Griff)
+    ResizeWindow {
+        window_id: String,
+        width: f32,
+        height: f32,
     },
     /// App → dough: Fenster verschieben (schwebend)
     MoveWindow {

@@ -25,8 +25,16 @@ pub struct App {
     history: Vec<HistoryEntry>,
     cursor: (f32, f32),
     window_size: (f32, f32),
-    /// (window_id, Offset Cursor→Fensterposition) mientras Drag läuft
-    dragging: Option<(String, f32, f32)>,
+    /// Drag-Modus: Fenster verschieben oder Größe ändern
+    dragging: Option<DragMode>,
+}
+
+#[derive(Debug, Clone)]
+enum DragMode {
+    /// Verschieben: (window_id, Offset Cursor→Fensterposition)
+    Move(String, f32, f32),
+    /// Größe ändern: (window_id, Start-Breite, Start-Höhe, Cursor-Start)
+    Resize(String, f32, f32, f32, f32),
 }
 
 #[derive(Debug, Clone)]
@@ -39,6 +47,7 @@ pub enum Message {
     HistoryUpdated(Vec<HistoryEntry>),
     HistoryEntryClicked(String),
     StartDrag(String),
+    StartResize(String),
     ReleaseDrag,
     CloseWindow(String),
     CursorMoved(f32, f32),
@@ -107,6 +116,8 @@ impl App {
                             title: "Adressleiste".to_string(),
                             allowed_edges: all_edges.clone(),
                             handle_side: HandleSide::Left,
+                            width: 320.0,
+                            height: 48.0,
                         })
                         .await;
                     let _ = tx_dough
@@ -115,6 +126,8 @@ impl App {
                             title: "History".to_string(),
                             allowed_edges: all_edges,
                             handle_side: HandleSide::Left,
+                            width: 320.0,
+                            height: 160.0,
                         })
                         .await;
                 }
@@ -233,20 +246,24 @@ impl App {
                 .discard()
             }
             Message::WindowsUpdated(windows) => {
-                // Während des Drags die lokale (optimistische) Position nicht überschreiben
-                if let Some((drag_id, _, _)) = &self.dragging {
-                    let local_pos = self
+                // Während des Drags die lokale (optimistische) Position/Größe nicht überschreiben
+                if let Some(drag_id) = self.dragging.as_ref().map(|d| match d {
+                    DragMode::Move(id, ..) | DragMode::Resize(id, ..) => id.clone(),
+                }) {
+                    let local = self
                         .windows
                         .iter()
-                        .find(|w| &w.id == drag_id)
-                        .map(|w| (w.x, w.y));
+                        .find(|w| w.id == drag_id)
+                        .map(|w| (w.x, w.y, w.width, w.height));
                     self.windows = windows;
                     if let (Some(pos), Some(w)) = (
-                        local_pos,
-                        self.windows.iter_mut().find(|w| &w.id == drag_id),
+                        local,
+                        self.windows.iter_mut().find(|w| w.id == drag_id),
                     ) {
                         w.x = pos.0;
                         w.y = pos.1;
+                        w.width = pos.2;
+                        w.height = pos.3;
                     }
                 } else {
                     self.windows = windows;
@@ -255,36 +272,78 @@ impl App {
             }
             Message::StartDrag(id) => {
                 if let Some(w) = self.windows.iter().find(|w| w.id == id) {
-                    self.dragging = Some((id, self.cursor.0 - w.x, self.cursor.1 - w.y));
+                    self.dragging = Some(DragMode::Move(
+                        id,
+                        self.cursor.0 - w.x,
+                        self.cursor.1 - w.y,
+                    ));
+                }
+                Task::none()
+            }
+            Message::StartResize(id) => {
+                if let Some(w) = self.windows.iter().find(|w| w.id == id) {
+                    self.dragging = Some(DragMode::Resize(
+                        id,
+                        w.width,
+                        w.height,
+                        self.cursor.0,
+                        self.cursor.1,
+                    ));
                 }
                 Task::none()
             }
             Message::CursorMoved(x, y) => {
                 self.cursor = (x, y);
-                if let Some((id, off_x, off_y)) = &self.dragging {
-                    let nx = (x - off_x).max(0.0);
-                    let ny = (y - off_y).max(0.0);
-                    // Optimistisches lokales Update → flüssiges Ziehen ohne Roundtrip
-                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == *id) {
-                        w.x = nx;
-                        w.y = ny;
+                match &self.dragging {
+                    Some(DragMode::Move(id, off_x, off_y)) => {
+                        let nx = (x - off_x).max(0.0);
+                        let ny = (y - off_y).max(0.0);
+                        // Optimistisches lokales Update → flüssiges Ziehen ohne Roundtrip
+                        if let Some(w) = self.windows.iter_mut().find(|w| &w.id == id) {
+                            w.x = nx;
+                            w.y = ny;
+                        }
+                        // Position an dough melden (Zustand bleibt konsistent)
+                        let id = id.clone();
+                        let tx = self.tx_dough.clone();
+                        return Task::perform(
+                            async move {
+                                let _ = tx
+                                    .send(BrowserMessage::MoveWindow {
+                                        window_id: id,
+                                        x: nx,
+                                        y: ny,
+                                    })
+                                    .await;
+                            },
+                            |_| Message::Noop,
+                        )
+                        .discard();
                     }
-                    // Position an dough melden (Zustand bleibt konsistent)
-                    let id = id.clone();
-                    let tx = self.tx_dough.clone();
-                    return Task::perform(
-                        async move {
-                            let _ = tx
-                                .send(BrowserMessage::MoveWindow {
-                                    window_id: id,
-                                    x: nx,
-                                    y: ny,
-                                })
-                                .await;
-                        },
-                        |_| Message::Noop,
-                    )
-                    .discard();
+                    Some(DragMode::Resize(id, start_w, start_h, start_x, start_y)) => {
+                        let nw = (start_w + (x - start_x)).max(100.0);
+                        let nh = (start_h + (y - start_y)).max(40.0);
+                        if let Some(w) = self.windows.iter_mut().find(|w| &w.id == id) {
+                            w.width = nw;
+                            w.height = nh;
+                        }
+                        let id = id.clone();
+                        let tx = self.tx_dough.clone();
+                        return Task::perform(
+                            async move {
+                                let _ = tx
+                                    .send(BrowserMessage::ResizeWindow {
+                                        window_id: id,
+                                        width: nw,
+                                        height: nh,
+                                    })
+                                    .await;
+                            },
+                            |_| Message::Noop,
+                        )
+                        .discard();
+                    }
+                    None => {}
                 }
                 Task::none()
             }
@@ -299,7 +358,7 @@ impl App {
                 .discard()
             }
             Message::ReleaseDrag => {
-                if let Some((id, _, _)) = self.dragging.take() {
+                if let Some(DragMode::Move(id, _, _)) = self.dragging.take() {
                     // Nahe an einer erlaubten Kante losgelassen → andocken
                     if let Some(w) = self.windows.iter().find(|w| w.id == id) {
                         let (cw, ch) = self.cursor;
@@ -451,10 +510,10 @@ fn view_window<'a>(
     url_input: &'a str,
     history: &'a [HistoryEntry],
 ) -> Element<'a, Message> {
-    // Anfasser: gerasterte Fläche, oben oder links, nimmt die ganze Höhe/Breite ein
+    // Anfasser: gerasterte Fläche, oben oder links, so groß wie der Inhalt
     let (handle_width, handle_height) = match win.handle_side {
         HandleSide::Top => (Length::Fill, Length::Shrink),
-        HandleSide::Left => (Length::Fixed(18.0), Length::Fill),
+        HandleSide::Left => (Length::Fixed(18.0), Length::Shrink),
     };
     let handle = mouse_area(
         container(grip_pattern(win.handle_side))
@@ -508,12 +567,30 @@ fn view_window<'a>(
                     .width(Length::Fill),
             );
         }
-        scrollable(list).height(Length::Fixed(200.0)).into()
+        // History-Fenster ist so hoch wie die Liste
+        list.into()
     } else {
         container(text(&win.title)).padding(8).into()
     };
 
-    let inner: Element<'a, Message> = column![header, content].spacing(2).into();
+    // Resize-Griff rechts unten (skaliert das Fenster)
+    let resize_grip = mouse_area(
+        container(text(""))
+            .width(Length::Fixed(12.0))
+            .height(Length::Fixed(12.0))
+            .style(|theme: &iced::Theme| container::Style {
+                border: Border {
+                    color: theme.palette().text,
+                    width: 2.0,
+                    radius: 2.0.into(),
+                },
+                ..container::Style::default()
+            }),
+    )
+    .on_press(Message::StartResize(win.id.clone()));
+    let resize_row = row![iced::widget::horizontal_space(), resize_grip];
+
+    let inner: Element<'a, Message> = column![header, content, resize_row].spacing(2).into();
 
     let body: Element<'a, Message> = match win.handle_side {
         HandleSide::Top => column![handle, inner].spacing(2).into(),
@@ -521,7 +598,8 @@ fn view_window<'a>(
     };
 
     container(body)
-        .width(Length::Fixed(320.0))
+        .width(Length::Fixed(win.width))
+        .max_height(win.height)
         .style(|theme: &iced::Theme| container::Style {
             background: Some(iced::Background::Color(theme.palette().background)),
             border: Border {

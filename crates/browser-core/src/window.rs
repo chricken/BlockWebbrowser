@@ -24,6 +24,9 @@ pub struct WindowState {
     /// Position des schwebenden Fensters (Pixel, linke obere Ecke)
     pub x: f32,
     pub y: f32,
+    /// Größe des Fensters (skalierbar per Resize-Griff)
+    pub width: f32,
+    pub height: f32,
     /// angedockte Kante, sonst schwebend
     pub docked: Option<DockEdge>,
     /// Kanten, an die dieses Fenster andocken darf

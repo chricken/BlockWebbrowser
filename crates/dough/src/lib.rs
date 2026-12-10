@@ -23,6 +23,8 @@ impl Dough {
                 title,
                 allowed_edges,
                 handle_side,
+                width,
+                height,
             } => {
                 if self.windows.iter().any(|w| &w.id == window_id) {
                     return false;
@@ -32,12 +34,26 @@ impl Dough {
                     title: title.clone(),
                     x: 60.0,
                     y: 60.0,
+                    width: *width,
+                    height: *height,
                     docked: None,
                     allowed_edges: allowed_edges.clone(),
                     handle_side: *handle_side,
                 });
                 true
             }
+            BrowserMessage::ResizeWindow {
+                window_id,
+                width,
+                height,
+            } => match self.windows.iter_mut().find(|w| &w.id == window_id) {
+                Some(w) => {
+                    w.width = (*width).max(100.0);
+                    w.height = (*height).max(40.0);
+                    true
+                }
+                None => false,
+            },
             BrowserMessage::MoveWindow { window_id, x, y } => {
                 match self.windows.iter_mut().find(|w| &w.id == window_id) {
                     Some(w) => {
@@ -117,6 +133,8 @@ mod tests {
             title: "Adressleiste".to_string(),
             allowed_edges: vec![DockEdge::Top, DockEdge::Left],
             handle_side: HandleSide::Top,
+            width: 320.0,
+            height: 120.0,
         }
     }
 
