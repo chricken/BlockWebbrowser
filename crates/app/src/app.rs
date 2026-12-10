@@ -30,15 +30,23 @@ impl App {
         let (tx_framer, rx_framer) = mpsc::channel::<BrowserMessage>(32);
         let (tx_app, rx_app) = mpsc::channel::<BrowserMessage>(32);
 
-        // Adressleiste als Hintergrund-Task starten
-        tokio::spawn(async move {
-            AddressBar.run(rx_bar, tx_framer).await;
-        });
+        // Adressleiste als Hintergrund-Task starten (im iced/tokio-Kontext)
+        let bar_task = Task::perform(
+            async move {
+                AddressBar.run(rx_bar, tx_framer).await;
+            },
+            |_| Message::Noop,
+        )
+        .discard();
 
         // Framer als Hintergrund-Task starten
-        tokio::spawn(async move {
-            Framer.run(rx_framer, tx_app).await;
-        });
+        let framer_task = Task::perform(
+            async move {
+                Framer.run(rx_framer, tx_app).await;
+            },
+            |_| Message::Noop,
+        )
+        .discard();
 
         // Antworten der Module als Message-Stream in die GUI pumpen
         let incoming = ReceiverStream::new(rx_app).filter_map(|msg| {
@@ -58,7 +66,7 @@ impl App {
             tx_bar,
         };
 
-        (app, Task::stream(incoming))
+        (app, Task::batch([Task::stream(incoming), bar_task, framer_task]))
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
