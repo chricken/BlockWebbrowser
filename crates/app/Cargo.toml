@@ -8,6 +8,7 @@ browser-core = { path = "../browser-core" }
 framer = { path = "../framer" }
 address-bar = { path = "../address-bar" }
 dough = { path = "../dough" }
+history = { path = "../history" }
 tokio = { workspace = true }
 tokio-stream = { version = "0.1", features = ["sync"] }
 serde_json = "1"

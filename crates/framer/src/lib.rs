@@ -50,7 +50,10 @@ impl BrowserModule for Framer {
                         .await;
                     let _ = tx.send(BrowserMessage::VdomUpdated).await;
                 }
-                _ => {}
+                // Alle anderen Messages (z. B. LoadFinished) an die App weiterleiten
+                other => {
+                    let _ = tx.send(other).await;
+                }
             }
         }
     }

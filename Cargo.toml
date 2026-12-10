@@ -4,6 +4,7 @@ members = [
     "crates/framer",
     "crates/address-bar",
     "crates/dough",
+    "crates/history",
     "crates/app",
 ]
 resolver = "2"

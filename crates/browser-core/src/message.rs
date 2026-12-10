@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use crate::history::HistoryEntry;
 use crate::window::{DockEdge, HandleSide, WindowState};
 
 /// Zentrale Nachricht, die zwischen allen Modulen ausgetauscht wird.
@@ -44,5 +45,9 @@ pub enum BrowserMessage {
     /// dough → App: Aktueller Zustand aller Fenster
     WindowsUpdated {
         windows: Vec<WindowState>,
+    },
+    /// history → App: Aktualisierte History (neueste zuerst)
+    HistoryUpdated {
+        entries: Vec<HistoryEntry>,
     },
 }

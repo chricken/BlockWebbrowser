@@ -1,9 +1,10 @@
 use address_bar::AddressBar;
 use browser_core::{
-    BrowserMessage, BrowserModule, DockEdge, HandleSide, WindowState,
+    BrowserMessage, BrowserModule, DockEdge, HandleSide, HistoryEntry, WindowState,
 };
 use dough::Dough;
 use framer::{DomElement, DomNode, Framer, ObjectDocument};
+use history::History;
 use iced::widget::{column, container, mouse_area, row, scrollable, stack, text, text_input};
 use iced::{event, mouse, window, Alignment, Border, Element, Length, Padding, Subscription, Task};
 use tokio::sync::mpsc;
@@ -19,7 +20,9 @@ pub struct App {
     document: Option<ObjectDocument>,
     tx_bar: mpsc::Sender<BrowserMessage>,
     tx_dough: mpsc::Sender<BrowserMessage>,
+    tx_hist: mpsc::Sender<BrowserMessage>,
     windows: Vec<WindowState>,
+    history: Vec<HistoryEntry>,
     cursor: (f32, f32),
     window_size: (f32, f32),
     /// (window_id, Offset Cursor→Fensterposition) mientras Drag läuft
@@ -33,6 +36,8 @@ pub enum Message {
     VdomRendered(String),
     LoadFinished { url: String, success: bool },
     WindowsUpdated(Vec<WindowState>),
+    HistoryUpdated(Vec<HistoryEntry>),
+    HistoryEntryClicked(String),
     StartDrag(String),
     ReleaseDrag,
     CloseWindow(String),
@@ -47,6 +52,7 @@ impl App {
         let (tx_bar, rx_bar) = mpsc::channel::<BrowserMessage>(32);
         let (tx_framer, rx_framer) = mpsc::channel::<BrowserMessage>(32);
         let (tx_dough, rx_dough) = mpsc::channel::<BrowserMessage>(32);
+        let (tx_hist, rx_hist) = mpsc::channel::<BrowserMessage>(32);
         let (tx_app, rx_app) = mpsc::channel::<BrowserMessage>(32);
 
         let bar_task = Task::perform(
@@ -66,29 +72,48 @@ impl App {
         )
         .discard();
 
+        let tx_app_dough = tx_app.clone();
         let dough_task = Task::perform(
             async move {
-                Dough::new().run(rx_dough, tx_app).await;
+                Dough::new().run(rx_dough, tx_app_dough).await;
             },
             |_| Message::Noop,
         )
         .discard();
 
-        // Adressleiste als dough-Fenster anlegen (darf an alle Kanten andocken)
+        let tx_app_hist = tx_app.clone();
+        let history_task = Task::perform(
+            async move {
+                History::new().run(rx_hist, tx_app_hist).await;
+            },
+            |_| Message::Noop,
+        )
+        .discard();
+
+        // Adressleiste und History als dough-Fenster anlegen (dürfen an alle Kanten andocken)
         let create_window_task = Task::perform(
             {
                 let tx_dough = tx_dough.clone();
                 async move {
+                    let all_edges = vec![
+                        DockEdge::Top,
+                        DockEdge::Bottom,
+                        DockEdge::Left,
+                        DockEdge::Right,
+                    ];
                     let _ = tx_dough
                         .send(BrowserMessage::CreateWindow {
                             window_id: "address-bar".to_string(),
                             title: "Adressleiste".to_string(),
-                            allowed_edges: vec![
-                                DockEdge::Top,
-                                DockEdge::Bottom,
-                                DockEdge::Left,
-                                DockEdge::Right,
-                            ],
+                            allowed_edges: all_edges.clone(),
+                            handle_side: HandleSide::Left,
+                        })
+                        .await;
+                    let _ = tx_dough
+                        .send(BrowserMessage::CreateWindow {
+                            window_id: "history".to_string(),
+                            title: "History".to_string(),
+                            allowed_edges: all_edges,
                             handle_side: HandleSide::Left,
                         })
                         .await;
@@ -108,6 +133,9 @@ impl App {
                 BrowserMessage::WindowsUpdated { windows } => {
                     Some(Message::WindowsUpdated(windows))
                 }
+                BrowserMessage::HistoryUpdated { entries } => {
+                    Some(Message::HistoryUpdated(entries))
+                }
                 _ => None,
             }
         });
@@ -118,7 +146,9 @@ impl App {
             document: None,
             tx_bar,
             tx_dough,
+            tx_hist,
             windows: Vec::new(),
+            history: Vec::new(),
             cursor: (0.0, 0.0),
             window_size: (800.0, 600.0),
             dragging: None,
@@ -131,6 +161,7 @@ impl App {
                 bar_task,
                 framer_task,
                 dough_task,
+                history_task,
                 create_window_task,
             ]),
         )
@@ -169,7 +200,37 @@ impl App {
                 } else {
                     format!("Fehler beim Laden: {}", url)
                 };
+                // History-Modul informieren
+                let tx = self.tx_hist.clone();
+                Task::perform(
+                    async move {
+                        let _ = tx
+                            .send(BrowserMessage::LoadFinished {
+                                url,
+                                success,
+                            })
+                            .await;
+                    },
+                    |_| Message::Noop,
+                )
+                .discard()
+            }
+            Message::HistoryUpdated(entries) => {
+                self.history = entries;
                 Task::none()
+            }
+            Message::HistoryEntryClicked(url) => {
+                self.url_input = url.clone();
+                self.status = format!("Lade {}...", url);
+                self.document = None;
+                let tx = self.tx_bar.clone();
+                Task::perform(
+                    async move {
+                        let _ = tx.send(BrowserMessage::Navigate { url }).await;
+                    },
+                    |_| Message::Noop,
+                )
+                .discard()
             }
             Message::WindowsUpdated(windows) => {
                 // Während des Drags die lokale (optimistische) Position nicht überschreiben
@@ -290,10 +351,10 @@ impl App {
         let mut floating: Vec<&WindowState> = Vec::new();
         for w in &self.windows {
             match w.docked {
-                Some(DockEdge::Top) => top = top.push(view_window(w, &self.url_input)),
-                Some(DockEdge::Bottom) => bottom = bottom.push(view_window(w, &self.url_input)),
-                Some(DockEdge::Left) => left = left.push(view_window(w, &self.url_input)),
-                Some(DockEdge::Right) => right = right.push(view_window(w, &self.url_input)),
+                Some(DockEdge::Top) => top = top.push(view_window(w, &self.url_input, &self.history)),
+                Some(DockEdge::Bottom) => bottom = bottom.push(view_window(w, &self.url_input, &self.history)),
+                Some(DockEdge::Left) => left = left.push(view_window(w, &self.url_input, &self.history)),
+                Some(DockEdge::Right) => right = right.push(view_window(w, &self.url_input, &self.history)),
                 None => floating.push(w),
             }
         }
@@ -320,7 +381,7 @@ impl App {
         let mut layers: Vec<Element<'_, Message>> = vec![base.into()];
         for w in &floating {
             layers.push(
-                container(view_window(w, &self.url_input))
+                container(view_window(w, &self.url_input, &self.history))
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .padding(Padding {
@@ -385,7 +446,11 @@ fn grip_pattern<'a>(side: HandleSide) -> Element<'a, Message> {
     }
 }
 
-fn view_window<'a>(win: &'a WindowState, url_input: &'a str) -> Element<'a, Message> {
+fn view_window<'a>(
+    win: &'a WindowState,
+    url_input: &'a str,
+    history: &'a [HistoryEntry],
+) -> Element<'a, Message> {
     // Anfasser: gerasterte Fläche, oben oder links
     let handle = mouse_area(
         container(grip_pattern(win.handle_side))
@@ -419,6 +484,20 @@ fn view_window<'a>(win: &'a WindowState, url_input: &'a str) -> Element<'a, Mess
         .spacing(10)
         .padding(8)
         .into()
+    } else if win.id == "history" {
+        // History: alle aufgerufenen Seiten, Klick öffnet sie erneut
+        let mut list = column![].spacing(2).padding(4);
+        if history.is_empty() {
+            list = list.push(text("Noch keine Seiten besucht.").size(12));
+        }
+        for entry in history {
+            list = list.push(
+                iced::widget::button(text(&entry.url).size(12))
+                    .on_press(Message::HistoryEntryClicked(entry.url.clone()))
+                    .width(Length::Fill),
+            );
+        }
+        scrollable(list).height(Length::Fixed(200.0)).into()
     } else {
         container(text(&win.title)).padding(8).into()
     };
