@@ -520,14 +520,8 @@ fn view_window<'a>(
         HandleSide::Left => row![handle, inner].spacing(2).into(),
     };
 
-    // Angedockt oben/unten volle Breite, sonst feste Breite
-    let width = match win.docked {
-        Some(DockEdge::Top) | Some(DockEdge::Bottom) => Length::Fill,
-        _ => Length::Fixed(320.0),
-    };
-
     container(body)
-        .width(width)
+        .width(Length::Fixed(320.0))
         .style(|theme: &iced::Theme| container::Style {
             background: Some(iced::Background::Color(theme.palette().background)),
             border: Border {
