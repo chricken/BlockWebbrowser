@@ -14,3 +14,4 @@
 - **Kommunikation**: Module laufen in eigenen tokio-Tasks und tauschen `BrowserMessage`-Enums über `tokio::sync::mpsc`-Channels aus (kein HTTP, schneller).
 - **Framer arbeitet mit ObjectDOM** (früher "virtuelles DOM"): HTML wird via html5ever in ein `ObjectDocument` geparst. Jedes Element ist ein Objekt mit einmaliger ID, `ElementKind` (head, body, title, div, p, header, footer, main, nav, generic) und Kindern. Anzeige als Baum (├── └──) in der GUI.
 - **GUI**: iced 0.13; externe Modul-Antworten gelangen über `Task::stream` (tokio-stream ReceiverStream) in die App.
+- **dough (Fenstermanager)**: eigenes Crate, verwaltet Fenster-Zustand (`WindowState`: Position, angedockte Kante, erlaubte Kanten, Anfasser-Seite). Drag/Dock läuft in der App: Cursor-Tracking per `event::listen_with`, Andocken bei Loslassen nahe einer erlaubten Kante (30 px Snap).

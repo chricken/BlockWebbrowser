@@ -28,3 +28,7 @@ Hinweis: Das virtuelle DOM soll künftig "ObjectDOM" heißen. Jedes Element ist 
 
 ### Adressleiste
 Die Adressleiste soll einfach ein Eingabefeld sein, das den gewünschten Pfad entgegen nimmt, die Adresse abfragt und den resultierenden Code an den Framer übergibt.
+Sie wird in einem Fenster des Fenstermanagers **dough** angezeigt.
+
+### dough (Fenstermanager)
+Eigenes Modul, das Fenster verwaltet. Fenster sind floating Elemente mit einem Anfasser (gerasterte Fläche, oben oder links) zum Verschieben. Fenster können an den Rand des Programmfensters andocken; beim Anlegen wird dem Fenstermanager als Parameter mitgegeben, an welchen Kanten (Top/Bottom/Left/Right) das Element andocken darf.

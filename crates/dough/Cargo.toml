@@ -1,0 +1,9 @@
+[package]
+name = "dough"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+browser-core = { path = "../browser-core" }
+tokio = { workspace = true }
+serde = { workspace = true }

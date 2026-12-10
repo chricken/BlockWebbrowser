@@ -1,17 +1,29 @@
 use address_bar::AddressBar;
-use browser_core::{BrowserMessage, BrowserModule};
+use browser_core::{
+    BrowserMessage, BrowserModule, DockEdge, HandleSide, WindowState,
+};
+use dough::Dough;
 use framer::{DomElement, DomNode, Framer, ObjectDocument};
-use iced::widget::{column, container, row, scrollable, text, text_input};
-use iced::{Border, Element, Length, Subscription, Task};
+use iced::widget::{column, container, mouse_area, row, scrollable, stack, text, text_input};
+use iced::{event, mouse, window, Alignment, Border, Element, Length, Padding, Subscription, Task};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::StreamExt;
+
+/// Abstand in px, ab dem ein Loslassen an einer Kante als Andocken gilt
+const DOCK_SNAP_DISTANCE: f32 = 30.0;
 
 pub struct App {
     url_input: String,
     status: String,
     document: Option<ObjectDocument>,
     tx_bar: mpsc::Sender<BrowserMessage>,
+    tx_dough: mpsc::Sender<BrowserMessage>,
+    windows: Vec<WindowState>,
+    cursor: (f32, f32),
+    window_size: (f32, f32),
+    /// (window_id, Offset Cursor→Fensterposition) mientras Drag läuft
+    dragging: Option<(String, f32, f32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -20,17 +32,22 @@ pub enum Message {
     UrlSubmitted,
     VdomRendered(String),
     LoadFinished { url: String, success: bool },
+    WindowsUpdated(Vec<WindowState>),
+    StartDrag(String),
+    ReleaseDrag,
+    CursorMoved(f32, f32),
+    WindowResized(f32, f32),
     Noop,
 }
 
 impl App {
     pub fn new() -> (Self, Task<Message>) {
-        // Modul-Kanäle: App → Adressleiste → Framer → App
+        // Modul-Kanäle: App → Adressleiste → Framer → App; App → dough → App
         let (tx_bar, rx_bar) = mpsc::channel::<BrowserMessage>(32);
         let (tx_framer, rx_framer) = mpsc::channel::<BrowserMessage>(32);
+        let (tx_dough, rx_dough) = mpsc::channel::<BrowserMessage>(32);
         let (tx_app, rx_app) = mpsc::channel::<BrowserMessage>(32);
 
-        // Adressleiste als Hintergrund-Task starten (im iced/tokio-Kontext)
         let bar_task = Task::perform(
             async move {
                 AddressBar.run(rx_bar, tx_framer).await;
@@ -39,10 +56,42 @@ impl App {
         )
         .discard();
 
-        // Framer als Hintergrund-Task starten
+        let tx_app_framer = tx_app.clone();
         let framer_task = Task::perform(
             async move {
-                Framer::new().run(rx_framer, tx_app).await;
+                Framer::new().run(rx_framer, tx_app_framer).await;
+            },
+            |_| Message::Noop,
+        )
+        .discard();
+
+        let dough_task = Task::perform(
+            async move {
+                Dough::new().run(rx_dough, tx_app).await;
+            },
+            |_| Message::Noop,
+        )
+        .discard();
+
+        // Adressleiste als dough-Fenster anlegen (darf an alle Kanten andocken)
+        let create_window_task = Task::perform(
+            {
+                let tx_dough = tx_dough.clone();
+                async move {
+                    let _ = tx_dough
+                        .send(BrowserMessage::CreateWindow {
+                            window_id: "address-bar".to_string(),
+                            title: "Adressleiste".to_string(),
+                            allowed_edges: vec![
+                                DockEdge::Top,
+                                DockEdge::Bottom,
+                                DockEdge::Left,
+                                DockEdge::Right,
+                            ],
+                            handle_side: HandleSide::Top,
+                        })
+                        .await;
+                }
             },
             |_| Message::Noop,
         )
@@ -55,6 +104,9 @@ impl App {
                 BrowserMessage::LoadFinished { url, success } => {
                     Some(Message::LoadFinished { url, success })
                 }
+                BrowserMessage::WindowsUpdated { windows } => {
+                    Some(Message::WindowsUpdated(windows))
+                }
                 _ => None,
             }
         });
@@ -64,9 +116,23 @@ impl App {
             status: "Bereit".to_string(),
             document: None,
             tx_bar,
+            tx_dough,
+            windows: Vec::new(),
+            cursor: (0.0, 0.0),
+            window_size: (800.0, 600.0),
+            dragging: None,
         };
 
-        (app, Task::batch([Task::stream(incoming), bar_task, framer_task]))
+        (
+            app,
+            Task::batch([
+                Task::stream(incoming),
+                bar_task,
+                framer_task,
+                dough_task,
+                create_window_task,
+            ]),
+        )
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -104,35 +170,204 @@ impl App {
                 };
                 Task::none()
             }
+            Message::WindowsUpdated(windows) => {
+                self.windows = windows;
+                Task::none()
+            }
+            Message::StartDrag(id) => {
+                if let Some(w) = self.windows.iter().find(|w| w.id == id) {
+                    self.dragging = Some((id, self.cursor.0 - w.x, self.cursor.1 - w.y));
+                }
+                Task::none()
+            }
+            Message::CursorMoved(x, y) => {
+                self.cursor = (x, y);
+                if let Some((id, off_x, off_y)) = &self.dragging {
+                    let id = id.clone();
+                    let tx = self.tx_dough.clone();
+                    let nx = x - off_x;
+                    let ny = y - off_y;
+                    return Task::perform(
+                        async move {
+                            let _ = tx
+                                .send(BrowserMessage::MoveWindow {
+                                    window_id: id,
+                                    x: nx,
+                                    y: ny,
+                                })
+                                .await;
+                        },
+                        |_| Message::Noop,
+                    )
+                    .discard();
+                }
+                Task::none()
+            }
+            Message::ReleaseDrag => {
+                if let Some((id, _, _)) = self.dragging.take() {
+                    // Nahe an einer erlaubten Kante losgelassen → andocken
+                    if let Some(w) = self.windows.iter().find(|w| w.id == id) {
+                        let (cw, ch) = self.cursor;
+                        let (ww, wh) = self.window_size;
+                        let edge = if cw < DOCK_SNAP_DISTANCE && w.allowed_edges.contains(&DockEdge::Left) {
+                            Some(DockEdge::Left)
+                        } else if ww - cw < DOCK_SNAP_DISTANCE && w.allowed_edges.contains(&DockEdge::Right) {
+                            Some(DockEdge::Right)
+                        } else if ch < DOCK_SNAP_DISTANCE && w.allowed_edges.contains(&DockEdge::Top) {
+                            Some(DockEdge::Top)
+                        } else if wh - ch < DOCK_SNAP_DISTANCE && w.allowed_edges.contains(&DockEdge::Bottom) {
+                            Some(DockEdge::Bottom)
+                        } else {
+                            None
+                        };
+                        if let Some(edge) = edge {
+                            let tx = self.tx_dough.clone();
+                            return Task::perform(
+                                async move {
+                                    let _ = tx
+                                        .send(BrowserMessage::DockWindow {
+                                            window_id: id,
+                                            edge,
+                                        })
+                                        .await;
+                                },
+                                |_| Message::Noop,
+                            )
+                            .discard();
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::WindowResized(w, h) => {
+                self.window_size = (w, h);
+                Task::none()
+            }
             Message::Noop => Task::none(),
         }
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let addr_bar = row![
-            text_input("URL eingeben...", &self.url_input)
-                .on_input(Message::UrlInputChanged)
-                .on_submit(Message::UrlSubmitted),
-        ]
-        .spacing(10);
+        // Fenster nach Dock-Position aufteilen
+        let mut top = row![].spacing(4);
+        let mut bottom = row![].spacing(4);
+        let mut left = column![].spacing(4);
+        let mut right = column![].spacing(4);
+        let mut floating: Vec<&WindowState> = Vec::new();
+        for w in &self.windows {
+            match w.docked {
+                Some(DockEdge::Top) => top = top.push(view_window(w, &self.url_input)),
+                Some(DockEdge::Bottom) => bottom = bottom.push(view_window(w, &self.url_input)),
+                Some(DockEdge::Left) => left = left.push(view_window(w, &self.url_input)),
+                Some(DockEdge::Right) => right = right.push(view_window(w, &self.url_input)),
+                None => floating.push(w),
+            }
+        }
 
-        let status = text(&self.status);
-
-        let content: Element<'_, Message> = match &self.document {
+        // Hauptbereich: Status + ObjectDOM
+        let doc_view: Element<'_, Message> = match &self.document {
             Some(doc) => scrollable(view_element(&doc.root)).height(Length::Fill).into(),
             None => scrollable(text("Noch keine Seite geladen."))
                 .height(Length::Fill)
                 .into(),
         };
+        let content_area = column![text(&self.status), doc_view].spacing(10);
 
-        container(column![addr_bar, status, content].spacing(10))
-            .padding(20)
-            .into()
+        let middle = row![
+            left,
+            container(content_area).width(Length::Fill),
+            right,
+        ]
+        .spacing(4);
+
+        let base = column![top, middle, bottom].spacing(4).padding(10);
+
+        // Schwebende Fenster als Overlay mit Offset
+        let mut layers: Vec<Element<'_, Message>> = vec![base.into()];
+        for w in &floating {
+            layers.push(
+                container(view_window(w, &self.url_input))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .padding(Padding {
+                        top: w.y,
+                        left: w.x,
+                        right: 0.0,
+                        bottom: 0.0,
+                    })
+                    .align_x(iced::alignment::Horizontal::Left)
+                    .align_y(iced::alignment::Vertical::Top)
+                    .into(),
+            );
+        }
+        stack(layers).into()
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        Subscription::none()
+        event::listen_with(|event, _status, _id| match event {
+            event::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                Some(Message::CursorMoved(position.x, position.y))
+            }
+            event::Event::Window(window::Event::Resized(size)) => {
+                Some(Message::WindowResized(size.width, size.height))
+            }
+            _ => None,
+        })
     }
+}
+
+/// Rendert ein dough-Fenster: Anfasser (gerastert) oben oder links,
+/// darunter der Inhalt. Der Anfasser löst Drag aus.
+fn view_window<'a>(win: &'a WindowState, url_input: &'a str) -> Element<'a, Message> {
+    let (grip_label, grip_width) = match win.handle_side {
+        HandleSide::Top => ("⠿ ⠿ ⠿ ⠿ ⠿", Length::Fill),
+        HandleSide::Left => ("⠿\n⠿\n⠿\n⠿", Length::Fixed(18.0)),
+    };
+    let handle = mouse_area(
+        container(text(grip_label).size(12))
+            .width(grip_width)
+            .padding(4)
+            .style(|theme: &iced::Theme| container::Style {
+                background: Some(iced::Background::Color(theme.palette().primary)),
+                border: Border {
+                    color: theme.palette().text,
+                    width: 1.0,
+                    radius: 3.0.into(),
+                },
+                ..container::Style::default()
+            }),
+    )
+    .on_press(Message::StartDrag(win.id.clone()))
+    .on_release(Message::ReleaseDrag);
+
+    let content: Element<'a, Message> = if win.id == "address-bar" {
+        row![text_input("URL eingeben...", url_input)
+            .on_input(Message::UrlInputChanged)
+            .on_submit(Message::UrlSubmitted)]
+        .spacing(10)
+        .padding(8)
+        .into()
+    } else {
+        container(text(&win.title)).padding(8).into()
+    };
+
+    let body: Element<'a, Message> = match win.handle_side {
+        HandleSide::Top => column![handle, content].spacing(2).into(),
+        HandleSide::Left => row![handle, content].spacing(2).into(),
+    };
+
+    container(body)
+        .width(Length::Fixed(320.0))
+        .style(|theme: &iced::Theme| container::Style {
+            background: Some(iced::Background::Color(theme.palette().background)),
+            border: Border {
+                color: theme.palette().text,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
 }
 
 /// Rendert ein ObjectDOM-Element als Kasten: Rahmen + Padding,
@@ -147,7 +382,7 @@ fn view_element(el: &DomElement) -> Element<'_, Message> {
         }
     }
     container(col)
-        .style(|theme| container::Style {
+        .style(|theme: &iced::Theme| container::Style {
             border: Border {
                 color: theme.palette().text,
                 width: 1.0,

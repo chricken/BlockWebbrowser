@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use crate::window::{DockEdge, HandleSide, WindowState};
 
 /// Zentrale Nachricht, die zwischen allen Modulen ausgetauscht wird.
 /// Jedes Modul kann diese enum-Varianten senden und empfangen.
@@ -12,6 +13,32 @@ pub enum BrowserMessage {
     RenderHtml { html: String },
     /// Framer → alle: VDOM wurde aktualisiert
     VdomUpdated,
-    /// Framer → App: Gerenderter VDOM als Textbaum (für die Anzeige)
+    /// Framer → App: Gerendertes ObjectDOM als JSON (für die Anzeige)
     VdomRendered { content: String },
+    /// App → dough: Neues Fenster anlegen; allowed_edges gibt an, wo es andocken darf
+    CreateWindow {
+        window_id: String,
+        title: String,
+        allowed_edges: Vec<DockEdge>,
+        handle_side: HandleSide,
+    },
+    /// App → dough: Fenster verschieben (schwebend)
+    MoveWindow {
+        window_id: String,
+        x: f32,
+        y: f32,
+    },
+    /// App → dough: Fenster an Kante andocken
+    DockWindow {
+        window_id: String,
+        edge: DockEdge,
+    },
+    /// App → dough: Fenster lösen (wieder schwebend)
+    UndockWindow {
+        window_id: String,
+    },
+    /// dough → App: Aktueller Zustand aller Fenster
+    WindowsUpdated {
+        windows: Vec<WindowState>,
+    },
 }

@@ -3,6 +3,7 @@ members = [
     "crates/browser-core",
     "crates/framer",
     "crates/address-bar",
+    "crates/dough",
     "crates/app",
 ]
 resolver = "2"
