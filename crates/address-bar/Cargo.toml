@@ -1,0 +1,9 @@
+[package]
+name = "address-bar"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+browser-core = { path = "../browser-core" }
+tokio = { workspace = true }
+reqwest = { version = "0.12" }

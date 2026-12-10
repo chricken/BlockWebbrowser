@@ -1,0 +1,13 @@
+# HISTORY.md – Erledigtes & Änderungen
+
+## 2026-12-10
+- Rust-Workspace mit 4 Crates angelegt: `browser-core`, `framer`, `address-bar`, `app`.
+- `browser-core`: `BrowserModule`-Trait (run mit mpsc rx/tx) + `BrowserMessage`-Enum als zentrale Schnittstelle.
+- `framer`: Virtual DOM (`VNode`/`VElement`/`VText`) + HTML-Parser via html5ever/markup5ever_rcdom, Debug-Rendering als Textbaum.
+- `address-bar`: `fetch_url()` lädt HTTP(S)-Inhalte via reqwest.
+- `app`: iced-GUI mit Adressleiste, Statuszeile, Inhaltsanzeige.
+- Toolchain-Problem gelöst: Wechsel von MSVC auf GNU (MSYS2/gcc), Projekt baut fehlerfrei.
+- Code-Fix: `mut` aus Trait-Signatur in `browser-core/src/module.rs` entfernt.
+- Framer und AddressBar als echte `BrowserModule` implementiert und in der App über Channels verdrahtet; VDOM wird in der GUI angezeigt.
+- `MEMORY.md`, `HISTORY.md`, `TODO.md` angelegt.
+- Git-Repository initialisiert, erster Commit.
