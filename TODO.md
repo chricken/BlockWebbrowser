@@ -9,7 +9,7 @@
 - [ ] CSS-Parser und basic Styling (Farben, Schriftgrößen, Abstände)
 - [ ] Layout-Engine (Box-Modell, basic Flow-Layout)
 - [ ] Hyperlinks klickbar machen (Klick → Navigate)
-- [ ] History-Modul ( als eigenes Crate)
+- [x] History-Modul (eigenes Crate, dough-Fenster, klickbar)
 - [ ] Lesezeichen-Modul (als eigenes Crate)
 
 ## Langfristig

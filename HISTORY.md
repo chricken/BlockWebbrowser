@@ -12,3 +12,4 @@
 - `MEMORY.md`, `HISTORY.md`, `TODO.md` angelegt.
 - Git-Repository initialisiert, erster Commit.
 - Fenstermanager **dough** als eigenes Crate: Fenster mit Anfasser (oben/links), Drag per Maus, Andocken an erlaubten Kanten (Parameter bei CreateWindow). Adressleiste läuft in einem dough-Fenster.
+- History-Manager als eigenes Crate in einem zweiten dough-Fenster: alle geladenen Seiten (neueste zuerst), Klick lädt die Seite erneut.
