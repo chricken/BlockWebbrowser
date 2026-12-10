@@ -37,6 +37,10 @@ pub enum BrowserMessage {
     UndockWindow {
         window_id: String,
     },
+    /// App → dough: Fenster schließen
+    CloseWindow {
+        window_id: String,
+    },
     /// dough → App: Aktueller Zustand aller Fenster
     WindowsUpdated {
         windows: Vec<WindowState>,

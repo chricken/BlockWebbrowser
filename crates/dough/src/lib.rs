@@ -67,6 +67,11 @@ impl Dough {
                     _ => false,
                 }
             }
+            BrowserMessage::CloseWindow { window_id } => {
+                let before = self.windows.len();
+                self.windows.retain(|w| &w.id != window_id);
+                self.windows.len() != before
+            }
             _ => false,
         }
     }
@@ -151,5 +156,15 @@ mod tests {
         assert_eq!(dough.windows[0].docked, None);
         assert_eq!(dough.windows[0].x, 100.0);
         assert_eq!(dough.windows[0].y, 120.0);
+    }
+
+    #[test]
+    fn close_window_removes_it() {
+        let mut dough = Dough::new();
+        dough.apply(&create_msg());
+        assert!(dough.apply(&BrowserMessage::CloseWindow {
+            window_id: "address-bar".to_string(),
+        }));
+        assert!(dough.windows.is_empty());
     }
 }

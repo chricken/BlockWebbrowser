@@ -35,6 +35,7 @@ pub enum Message {
     WindowsUpdated(Vec<WindowState>),
     StartDrag(String),
     ReleaseDrag,
+    CloseWindow(String),
     CursorMoved(f32, f32),
     WindowResized(f32, f32),
     Noop,
@@ -88,7 +89,7 @@ impl App {
                                 DockEdge::Left,
                                 DockEdge::Right,
                             ],
-                            handle_side: HandleSide::Top,
+                            handle_side: HandleSide::Left,
                         })
                         .await;
                 }
@@ -171,7 +172,24 @@ impl App {
                 Task::none()
             }
             Message::WindowsUpdated(windows) => {
-                self.windows = windows;
+                // Während des Drags die lokale (optimistische) Position nicht überschreiben
+                if let Some((drag_id, _, _)) = &self.dragging {
+                    let local_pos = self
+                        .windows
+                        .iter()
+                        .find(|w| &w.id == drag_id)
+                        .map(|w| (w.x, w.y));
+                    self.windows = windows;
+                    if let (Some(pos), Some(w)) = (
+                        local_pos,
+                        self.windows.iter_mut().find(|w| &w.id == drag_id),
+                    ) {
+                        w.x = pos.0;
+                        w.y = pos.1;
+                    }
+                } else {
+                    self.windows = windows;
+                }
                 Task::none()
             }
             Message::StartDrag(id) => {
@@ -183,10 +201,16 @@ impl App {
             Message::CursorMoved(x, y) => {
                 self.cursor = (x, y);
                 if let Some((id, off_x, off_y)) = &self.dragging {
+                    let nx = (x - off_x).max(0.0);
+                    let ny = (y - off_y).max(0.0);
+                    // Optimistisches lokales Update → flüssiges Ziehen ohne Roundtrip
+                    if let Some(w) = self.windows.iter_mut().find(|w| w.id == *id) {
+                        w.x = nx;
+                        w.y = ny;
+                    }
+                    // Position an dough melden (Zustand bleibt konsistent)
                     let id = id.clone();
                     let tx = self.tx_dough.clone();
-                    let nx = x - off_x;
-                    let ny = y - off_y;
                     return Task::perform(
                         async move {
                             let _ = tx
@@ -202,6 +226,16 @@ impl App {
                     .discard();
                 }
                 Task::none()
+            }
+            Message::CloseWindow(id) => {
+                let tx = self.tx_dough.clone();
+                Task::perform(
+                    async move {
+                        let _ = tx.send(BrowserMessage::CloseWindow { window_id: id }).await;
+                    },
+                    |_| Message::Noop,
+                )
+                .discard()
             }
             Message::ReleaseDrag => {
                 if let Some((id, _, _)) = self.dragging.take() {
@@ -319,9 +353,10 @@ impl App {
 /// Rendert ein dough-Fenster: Anfasser (gerastert) oben oder links,
 /// darunter der Inhalt. Der Anfasser löst Drag aus.
 fn view_window<'a>(win: &'a WindowState, url_input: &'a str) -> Element<'a, Message> {
+    // Anfasser: gerasterte Fläche, oben oder links
     let (grip_label, grip_width) = match win.handle_side {
         HandleSide::Top => ("⠿ ⠿ ⠿ ⠿ ⠿", Length::Fill),
-        HandleSide::Left => ("⠿\n⠿\n⠿\n⠿", Length::Fixed(18.0)),
+        HandleSide::Left => ("⠿\n⠿\n⠿\n⠿\n⠿\n⠿", Length::Fixed(18.0)),
     };
     let handle = mouse_area(
         container(text(grip_label).size(12))
@@ -340,6 +375,22 @@ fn view_window<'a>(win: &'a WindowState, url_input: &'a str) -> Element<'a, Mess
     .on_press(Message::StartDrag(win.id.clone()))
     .on_release(Message::ReleaseDrag);
 
+    // Kopfzeile mit Titel und Schließen-Button (✕) rechts oben
+    let close_btn = iced::widget::button(text("✕").size(12))
+        .on_press(Message::CloseWindow(win.id.clone()))
+        .padding(2);
+    let header = row![
+        text(&win.title).size(12),
+        iced::widget::horizontal_space(),
+        close_btn,
+    ]
+    .padding(iced::Padding {
+        top: 2.0,
+        right: 6.0,
+        bottom: 2.0,
+        left: 6.0,
+    });
+
     let content: Element<'a, Message> = if win.id == "address-bar" {
         row![text_input("URL eingeben...", url_input)
             .on_input(Message::UrlInputChanged)
@@ -351,13 +402,21 @@ fn view_window<'a>(win: &'a WindowState, url_input: &'a str) -> Element<'a, Mess
         container(text(&win.title)).padding(8).into()
     };
 
+    let inner: Element<'a, Message> = column![header, content].spacing(2).into();
+
     let body: Element<'a, Message> = match win.handle_side {
-        HandleSide::Top => column![handle, content].spacing(2).into(),
-        HandleSide::Left => row![handle, content].spacing(2).into(),
+        HandleSide::Top => column![handle, inner].spacing(2).into(),
+        HandleSide::Left => row![handle, inner].spacing(2).into(),
+    };
+
+    // Angedockt oben/unten volle Breite, sonst feste Breite
+    let width = match win.docked {
+        Some(DockEdge::Top) | Some(DockEdge::Bottom) => Length::Fill,
+        _ => Length::Fixed(320.0),
     };
 
     container(body)
-        .width(Length::Fixed(320.0))
+        .width(width)
         .style(|theme: &iced::Theme| container::Style {
             background: Some(iced::Background::Color(theme.palette().background)),
             border: Border {
