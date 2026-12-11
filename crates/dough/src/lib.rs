@@ -26,6 +26,8 @@ impl Dough {
                 width,
                 height,
                 resize_mode,
+                x,
+                y,
             } => {
                 if self.windows.iter().any(|w| &w.id == window_id) {
                     return false;
@@ -33,8 +35,8 @@ impl Dough {
                 self.windows.push(WindowState {
                     id: window_id.clone(),
                     title: title.clone(),
-                    x: 60.0,
-                    y: 60.0,
+                    x: *x,
+                    y: *y,
                     width: *width,
                     height: *height,
                     resize_mode: *resize_mode,
@@ -149,6 +151,8 @@ mod tests {
             width: 320.0,
             height: 120.0,
             resize_mode: browser_core::ResizeMode::Both,
+            x: 60.0,
+            y: 60.0,
         }
     }
 

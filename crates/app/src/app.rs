@@ -166,7 +166,7 @@ impl App {
                 let tx_dough = tx_dough.clone();
                 async move {
                     let all_edges = vec![DockEdge::Top, DockEdge::Bottom, DockEdge::Left, DockEdge::Right];
-                    let mk = |id: &str, title: &str, w: f32, h: f32, rm: ResizeMode| BrowserMessage::CreateWindow {
+                    let mk = |id: &str, title: &str, w: f32, h: f32, rm: ResizeMode, x: f32, y: f32| BrowserMessage::CreateWindow {
                         window_id: id.to_string(),
                         title: title.to_string(),
                         allowed_edges: all_edges.clone(),
@@ -174,11 +174,14 @@ impl App {
                         width: w,
                         height: h,
                         resize_mode: rm,
+                        x,
+                        y,
                     };
-                    let _ = tx_dough.send(mk("address-bar", "Adressleiste", 320.0, 72.0, ResizeMode::Horizontal)).await;
-                    let _ = tx_dough.send(mk("history", "History", 320.0, 320.0, ResizeMode::Both)).await;
-                    let _ = tx_dough.send(mk("Ansicht", "Ansicht", 240.0, 200.0, ResizeMode::Both)).await;
-                    let _ = tx_dough.send(mk("Tag-Filter", "Tag-Filter", 360.0, 400.0, ResizeMode::Both)).await;
+                    // gestaffelte Startpositionen, damit sich Fenster nicht überdecken
+                    let _ = tx_dough.send(mk("address-bar", "Adressleiste", 320.0, 72.0, ResizeMode::Horizontal, 60.0, 60.0)).await;
+                    let _ = tx_dough.send(mk("history", "History", 320.0, 320.0, ResizeMode::Both, 400.0, 60.0)).await;
+                    let _ = tx_dough.send(mk("Ansicht", "Ansicht", 240.0, 200.0, ResizeMode::Both, 60.0, 160.0)).await;
+                    let _ = tx_dough.send(mk("Tag-Filter", "Tag-Filter", 360.0, 400.0, ResizeMode::Both, 320.0, 400.0)).await;
                 }
             },
             |_| Message::Noop,
@@ -440,6 +443,8 @@ impl App {
                                 width: 260.0,
                                 height: 330.0,
                                 resize_mode: ResizeMode::Both,
+                                x: 0.0,
+                                y: 0.0,
                             })
                             .await;
                         let _ = tx
@@ -512,6 +517,8 @@ impl App {
                                     width: w,
                                     height: h,
                                     resize_mode: ResizeMode::Both,
+                                    x: 80.0,
+                                    y: 80.0,
                                 })
                                 .await;
                         } else {

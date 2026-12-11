@@ -26,6 +26,8 @@ pub enum BrowserMessage {
         width: f32,
         height: f32,
         resize_mode: ResizeMode,
+        x: f32,
+        y: f32,
     },
     /// App → dough: Fenstergröße ändern (Resize-Griff)
     ResizeWindow {
