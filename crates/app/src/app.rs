@@ -532,16 +532,21 @@ impl App {
                         }
                     }
                 }
-                // Fenster wiederherstellen
-                let tx = self.tx_dough.clone();
-                let windows = state.windows.clone();
-                let task_windows = Task::perform(
-                    async move {
-                        let _ = tx.send(BrowserMessage::RestoreWindows { windows }).await;
-                    },
-                    |_| Message::Noop,
-                )
-                .discard();
+                // Fenster wiederherstellen (nur wenn gespeichert – sonst würden die
+                // frisch angelegten Fenster überschrieben)
+                let task_windows = if state.windows.is_empty() {
+                    Task::none()
+                } else {
+                    let tx = self.tx_dough.clone();
+                    let windows = state.windows.clone();
+                    Task::perform(
+                        async move {
+                            let _ = tx.send(BrowserMessage::RestoreWindows { windows }).await;
+                        },
+                        |_| Message::Noop,
+                    )
+                    .discard()
+                };
                 // History wiederherstellen
                 let tx = self.tx_hist.clone();
                 let entries = state.history.clone();

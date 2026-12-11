@@ -99,6 +99,10 @@ impl Dough {
                 }
             }
             BrowserMessage::RestoreWindows { windows } => {
+                // leere Liste ignorieren (z. B. erste Sitzung ohne gespeicherten Zustand)
+                if windows.is_empty() {
+                    return false;
+                }
                 self.windows = windows.clone();
                 true
             }
