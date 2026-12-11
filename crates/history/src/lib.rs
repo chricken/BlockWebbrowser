@@ -15,8 +15,12 @@ impl History {
     }
 
     /// Wendet eine Nachricht an. Gibt true zurück, wenn sich die History geändert hat.
-    fn apply(&mut self, msg: &BrowserMessage) -> bool {
+    fn apply(&mut self, msg: &BrowserMessage) -> Option<Vec<HistoryEntry>> {
         match msg {
+            BrowserMessage::RestoreHistory { entries } => {
+                self.entries = entries.clone();
+                return Some(self.entries.clone());
+            }
             BrowserMessage::LoadFinished { url, success: true } => {
                 let visited_at = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -31,9 +35,9 @@ impl History {
                         visited_at,
                     },
                 );
-                true
+                Some(self.entries.clone())
             }
-            _ => false,
+            _ => None,
         }
     }
 }
@@ -56,11 +60,9 @@ impl BrowserModule for History {
     ) {
         let mut history = History::new();
         while let Some(msg) = rx.recv().await {
-            if history.apply(&msg) {
+            if let Some(entries) = history.apply(&msg) {
                 let _ = tx
-                    .send(BrowserMessage::HistoryUpdated {
-                        entries: history.entries.clone(),
-                    })
+                    .send(BrowserMessage::HistoryUpdated { entries })
                     .await;
             }
         }
@@ -74,19 +76,10 @@ mod tests {
     #[test]
     fn records_successful_loads_newest_first() {
         let mut h = History::new();
-        assert!(h.apply(&BrowserMessage::LoadFinished {
-            url: "http://a.example".to_string(),
-            success: true,
-        }));
-        assert!(h.apply(&BrowserMessage::LoadFinished {
-            url: "http://b.example".to_string(),
-            success: true,
-        }));
+        assert!(h.apply(&BrowserMessage::LoadFinished { url: "http://a.example".to_string(), success: true }).is_some());
+        assert!(h.apply(&BrowserMessage::LoadFinished { url: "http://b.example".to_string(), success: true }).is_some());
         // Fehler wird nicht aufgenommen
-        assert!(!h.apply(&BrowserMessage::LoadFinished {
-            url: "http://kaputt.example".to_string(),
-            success: false,
-        }));
+        assert!(h.apply(&BrowserMessage::LoadFinished { url: "http://kaputt.example".to_string(), success: false }).is_none());
         assert_eq!(h.entries.len(), 2);
         assert_eq!(h.entries[0].url, "http://b.example");
         assert_eq!(h.entries[1].url, "http://a.example");

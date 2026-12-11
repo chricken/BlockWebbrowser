@@ -42,5 +42,8 @@ Modul zur Auswahl, welche HTML-Tags in welcher Ansicht dargestellt werden. Alle 
 ### Menü (menue)
 Eigenes Modul. Oben in der App gibt es eine Menüzeile mit den Punkten "Fenster" (Switch pro registriertem Modul, inkl. Adressleiste und History) und "Ansicht" (Eintrag "Primärfarbe"). Das ausgeklappte Panel legt sich als Overlay über die Inhalte und wirft einen leichten Schatten.
 
+### store (Persistenz)
+Eigenes Modul. Speichert in `block-webbrowser.json` (liegt im Projektverzeichnis, git-ignored): Fensterzustände (Position/Größe/Dock/Sichtbarkeit), History und ein generisches Settings-Key-Value (inkl. zukünftiger Einstellungen). Beim Start werden alle Werte automatisch wiederhergestellt. Aktuell gesetzte Farben: Primärfarbe, Hintergrundfarbe, Textfarbe (über Einstellungen-Fenster änderbar).
+
 ### Colorpicker (colorpicker)
 Eigenes Modul. Menüpunkt Ansicht → "Primärfarbe" öffnet ein Modal (zentriertes dough-Fenster, nicht andockbar) mit Farbrad (Hue/Sat per Canvas-Klick) und Range-Schieber für die Helligkeit. Die gewählte Primärfarbe wird als Theme-Primary gesetzt und färbt alle aktiven Elemente (Buttons, Griffe, Radio/Checkboxen).

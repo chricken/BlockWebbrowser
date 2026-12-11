@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
 use crate::history::HistoryEntry;
+use crate::persist::{ColorTarget, PersistedState};
 use crate::view::{ModuleInfo, ViewMode};
 use crate::window::{DockEdge, HandleSide, ResizeMode, WindowState};
 
@@ -116,16 +119,44 @@ pub enum BrowserMessage {
     OpenColorPicker,
     /// colorpicker → App: Modal geöffnet (App legt dough-Fenster an)
     ColorPickerOpened,
-    /// App → colorpicker: Farbe per HSL-Slider eingestellt (h: 0..360, s/l: 0..1)
-    SetHsl {
-        h: f32,
-        s: f32,
-        l: f32,
-    },
-    /// colorpicker → App: Primärfarbe geändert
-    PrimaryColorChanged {
+
+    /// colorpicker → App: Zielfarbe geändert
+    ColorChanged {
+        target: ColorTarget,
         r: u8,
         g: u8,
         b: u8,
+    },
+    /// App → colorpicker: HSL + Ziel setzen
+    SetHslTarget {
+        h: f32,
+        s: f32,
+        l: f32,
+        target: ColorTarget,
+    },
+    /// store → App: gespeicherter Zustand beim Start
+    PersistedStateLoaded {
+        state: PersistedState,
+    },
+    /// App → store: Einstellung speichern (generisch, auch zukünftige Keys)
+    PersistSettings {
+        key: String,
+        value: Value,
+    },
+    /// App → store: Fensterzustände speichern
+    PersistWindows {
+        windows: Vec<WindowState>,
+    },
+    /// App → store: History speichern
+    PersistHistory {
+        entries: Vec<HistoryEntry>,
+    },
+    /// App → dough: Fensterzustände wiederherstellen
+    RestoreWindows {
+        windows: Vec<WindowState>,
+    },
+    /// App → history: History wiederherstellen
+    RestoreHistory {
+        entries: Vec<HistoryEntry>,
     },
 }

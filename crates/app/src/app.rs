@@ -1,8 +1,8 @@
 use address_bar::AddressBar;
 use ansicht::Ansicht;
 use browser_core::{
-    BrowserMessage, BrowserModule, DockEdge, HandleSide, HistoryEntry, ModuleInfo, ViewMode,
-    WindowState, ResizeMode, ALL_VIEW_MODES,
+    BrowserMessage, BrowserModule, ColorTarget, DockEdge, HandleSide, HistoryEntry, ModuleInfo,
+    PersistedState, ViewMode, WindowState, ResizeMode, ALL_VIEW_MODES,
 };
 
 use dough::Dough;
@@ -12,6 +12,7 @@ use iced::widget::{button, canvas, checkbox, column, container, mouse_area, radi
 use iced::{event, mouse, window, Border, Color, Element, Length, Padding, Rectangle, Shadow, Subscription, Task, Vector};
 use menue::Menue;
 use std::collections::{HashMap, HashSet};
+use store::Store;
 use tagfilter::TAG_GROUPS;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -31,6 +32,7 @@ pub struct App {
     tx_tagf: mpsc::Sender<BrowserMessage>,
     tx_menue: mpsc::Sender<BrowserMessage>,
     tx_cp: mpsc::Sender<BrowserMessage>,
+    tx_store: mpsc::Sender<BrowserMessage>,
     windows: Vec<WindowState>,
     history: Vec<HistoryEntry>,
     // Ansichts-Zustand (gespiegelt aus den Modulen ansicht/tagfilter)
@@ -41,9 +43,14 @@ pub struct App {
     // Fenster-Menü
     modules: Vec<ModuleInfo>,
     menu_panel: Option<String>,
-    // Primärfarbe + Colorpicker-State (HSL)
+    // Farben + Colorpicker-State (HSL)
     primary_color: [u8; 3],
+    bg_color: [u8; 3],
+    text_color: [u8; 3],
     hsl: [f32; 3],
+    cp_target: ColorTarget,
+    /// generische Einstellungen (auch zukünftige Keys)
+    settings: HashMap<String, serde_json::Value>,
     cursor: (f32, f32),
     window_size: (f32, f32),
     dragging: Option<DragMode>,
@@ -76,9 +83,10 @@ pub enum Message {
     ToggleMenuPanel(String),
     MenuPanelChanged(Option<String>),
     ModuleToggled { name: String, enabled: bool },
-    OpenColorPicker,
+    OpenColorPickerWith(ColorTarget),
     ColorPickerOpened,
-    PrimaryColorChanged { r: u8, g: u8, b: u8 },
+    ColorChanged { target: ColorTarget, r: u8, g: u8, b: u8 },
+    PersistedStateLoaded(PersistedState),
     HChanged(f32),
     SChanged(f32),
     LChanged(f32),
@@ -103,6 +111,7 @@ impl App {
         let (tx_tagf, rx_tagf) = mpsc::channel::<BrowserMessage>(32);
         let (tx_menue, rx_menue) = mpsc::channel::<BrowserMessage>(32);
         let (tx_cp, rx_cp) = mpsc::channel::<BrowserMessage>(32);
+        let (tx_store, rx_store) = mpsc::channel::<BrowserMessage>(32);
         let (tx_app, rx_app) = mpsc::channel::<BrowserMessage>(32);
 
         let bar_task = Task::perform(
@@ -160,6 +169,12 @@ impl App {
         )
         .discard();
 
+        let store_task = Task::perform(
+            async move { Store::new().run(rx_store, tx_app.clone()).await },
+            |_| Message::Noop,
+        )
+        .discard();
+
         // dough-Fenster anlegen
         let create_window_task = Task::perform(
             {
@@ -203,8 +218,11 @@ impl App {
                 BrowserMessage::RegisterModule { name } => Some(Message::RegisterModule(name)),
                 BrowserMessage::MenuPanelChanged { panel } => Some(Message::MenuPanelChanged(panel)),
                 BrowserMessage::ColorPickerOpened => Some(Message::ColorPickerOpened),
-                BrowserMessage::PrimaryColorChanged { r, g, b } => {
-                    Some(Message::PrimaryColorChanged { r, g, b })
+                BrowserMessage::ColorChanged { target, r, g, b } => {
+                    Some(Message::ColorChanged { target, r, g, b })
+                }
+                BrowserMessage::PersistedStateLoaded { state } => {
+                    Some(Message::PersistedStateLoaded(state))
                 }
                 _ => None,
             }
@@ -221,6 +239,7 @@ impl App {
             tx_tagf,
             tx_menue,
             tx_cp,
+            tx_store,
             windows: Vec::new(),
             history: Vec::new(),
             mode: ViewMode::Outline,
@@ -234,7 +253,11 @@ impl App {
             ],
             menu_panel: None,
             primary_color: [70, 130, 230],
+            bg_color: [24, 24, 27],
+            text_color: [235, 235, 235],
             hsl: [210.0, 0.65, 0.55],
+            cp_target: ColorTarget::Primary,
+            settings: HashMap::new(),
             cursor: (0.0, 0.0),
             window_size: (800.0, 600.0),
             dragging: None,
@@ -252,6 +275,7 @@ impl App {
                 tagfilter_task,
                 menue_task,
                 colorpicker_task,
+                store_task,
                 create_window_task,
             ]),
         )
@@ -271,14 +295,16 @@ impl App {
 
     fn send_hsl(&self) -> Task<Message> {
         let hsl = self.hsl;
+        let target = self.cp_target;
         let tx = self.tx_cp.clone();
         Task::perform(
             async move {
                 let _ = tx
-                    .send(BrowserMessage::SetHsl {
+                    .send(BrowserMessage::SetHslTarget {
                         h: hsl[0],
                         s: hsl[1],
                         l: hsl[2],
+                        target,
                     })
                     .await;
             },
@@ -338,11 +364,31 @@ impl App {
                 } else {
                     self.windows = windows;
                 }
+                // Fensterzustände persistieren (nicht während Drag/Resize)
+                if self.dragging.is_none() {
+                    let tx = self.tx_store.clone();
+                    let wins = self.windows.clone();
+                    return Task::perform(
+                        async move {
+                            let _ = tx.send(BrowserMessage::PersistWindows { windows: wins }).await;
+                        },
+                        |_| Message::Noop,
+                    )
+                    .discard();
+                }
                 Task::none()
             }
             Message::HistoryUpdated(entries) => {
+                let tx = self.tx_store.clone();
+                let ents = entries.clone();
                 self.history = entries;
-                Task::none()
+                Task::perform(
+                    async move {
+                        let _ = tx.send(BrowserMessage::PersistHistory { entries: ents }).await;
+                    },
+                    |_| Message::Noop,
+                )
+                .discard()
             }
             Message::HistoryEntryClicked(url) => {
                 self.url_input = url.clone();
@@ -442,11 +488,93 @@ impl App {
                 self.menu_panel = panel;
                 Task::none()
             }
-            Message::OpenColorPicker => {
+            Message::OpenColorPickerWith(target) => {
+                self.cp_target = target;
+                // aktuellen Farbwert als HSL an den Picker geben
+                let hsl = self.hsl;
                 let tx = self.tx_cp.clone();
                 Task::perform(
                     async move {
                         let _ = tx.send(BrowserMessage::OpenColorPicker).await;
+                        let _ = tx
+                            .send(BrowserMessage::SetHslTarget {
+                                h: hsl[0],
+                                s: hsl[1],
+                                l: hsl[2],
+                                target,
+                            })
+                            .await;
+                    },
+                    |_| Message::Noop,
+                )
+                .discard()
+            }
+            Message::PersistedStateLoaded(state) => {
+                self.settings = state.settings.clone();
+                // Farben aus Settings
+                for (key, field) in [
+                    ("primary_color", 0usize),
+                    ("background_color", 1),
+                    ("text_color", 2),
+                ] {
+                    if let Some(v) = self.settings.get(key) {
+                        if let Some(arr) = v.as_array() {
+                            let c: [u8; 3] = [
+                                arr[0].as_u64().unwrap_or(0) as u8,
+                                arr[1].as_u64().unwrap_or(0) as u8,
+                                arr[2].as_u64().unwrap_or(0) as u8,
+                            ];
+                            match field {
+                                0 => self.primary_color = c,
+                                1 => self.bg_color = c,
+                                _ => self.text_color = c,
+                            }
+                        }
+                    }
+                }
+                // Fenster wiederherstellen
+                let tx = self.tx_dough.clone();
+                let windows = state.windows.clone();
+                let task_windows = Task::perform(
+                    async move {
+                        let _ = tx.send(BrowserMessage::RestoreWindows { windows }).await;
+                    },
+                    |_| Message::Noop,
+                )
+                .discard();
+                // History wiederherstellen
+                let tx = self.tx_hist.clone();
+                let entries = state.history.clone();
+                let task_history = Task::perform(
+                    async move {
+                        let _ = tx.send(BrowserMessage::RestoreHistory { entries }).await;
+                    },
+                    |_| Message::Noop,
+                )
+                .discard();
+                return Task::batch([task_windows, task_history]);
+            }
+            Message::ColorChanged { target, r, g, b } => {
+                match target {
+                    ColorTarget::Primary => self.primary_color = [r, g, b],
+                    ColorTarget::Background => self.bg_color = [r, g, b],
+                    ColorTarget::Text => self.text_color = [r, g, b],
+                }
+                // Einstellung persistieren (generisch über settings-Key)
+                self.settings.insert(
+                    target.settings_key().to_string(),
+                    serde_json::json!([r, g, b]),
+                );
+                let tx = self.tx_store.clone();
+                let key = target.settings_key().to_string();
+                Task::perform(
+                    async move {
+                        let _ = tx
+                            .send(BrowserMessage::PersistSettings {
+                                key,
+                                value: serde_json::json!([r, g, b]),
+                            })
+                            .await;
                     },
                     |_| Message::Noop,
                 )
@@ -483,10 +611,7 @@ impl App {
                 )
                 .discard()
             }
-            Message::PrimaryColorChanged { r, g, b } => {
-                self.primary_color = [r, g, b];
-                Task::none()
-            }
+
             Message::HChanged(v) => {
                 self.hsl[0] = v;
                 self.sync_primary_from_hsl();
@@ -935,10 +1060,14 @@ impl App {
         } else if win.id == "Colorpicker" {
             self.view_colorpicker_panel()
         } else if win.id == "Einstellungen" {
-            column![button(text("Primärfarbe")).on_press(Message::OpenColorPicker)]
-                .spacing(6)
-                .padding(8)
-                .into()
+            column![
+                button(text("Primärfarbe")).on_press(Message::OpenColorPickerWith(ColorTarget::Primary)),
+                button(text("Hintergrundfarbe")).on_press(Message::OpenColorPickerWith(ColorTarget::Background)),
+                button(text("Textfarbe")).on_press(Message::OpenColorPickerWith(ColorTarget::Text)),
+            ]
+            .spacing(6)
+            .padding(8)
+            .into()
         } else {
             container(text(&win.title)).padding(8).into()
         };
@@ -1087,6 +1216,10 @@ impl App {
         let mut palette = iced::Theme::Dark.palette();
         let [r, g, b] = self.primary_color;
         palette.primary = Color::from_rgb8(r, g, b);
+        let [br, bg, bb] = self.bg_color;
+        palette.background = Color::from_rgb8(br, bg, bb);
+        let [tr, tg, tb] = self.text_color;
+        palette.text = Color::from_rgb8(tr, tg, tb);
         iced::Theme::custom("block".to_string(), palette)
     }
 

@@ -1,4 +1,4 @@
-use browser_core::{BrowserMessage, BrowserModule};
+use browser_core::{BrowserMessage, BrowserModule, ColorTarget};
 use tokio::sync::mpsc;
 
 /// HSL → RGB (h: 0..360, s/l: 0..1), als (r, g, b) in 0..255.
@@ -67,12 +67,17 @@ impl ColorPicker {
     fn apply(&mut self, msg: &BrowserMessage) -> Option<BrowserMessage> {
         match msg {
             BrowserMessage::OpenColorPicker => Some(BrowserMessage::ColorPickerOpened),
-            BrowserMessage::SetHsl { h, s, l } => {
+            BrowserMessage::SetHslTarget { h, s, l, target } => {
                 self.h = *h;
                 self.s = *s;
                 self.l = *l;
                 let (r, g, b) = self.current_rgb();
-                Some(BrowserMessage::PrimaryColorChanged { r, g, b })
+                Some(BrowserMessage::ColorChanged {
+                    target: *target,
+                    r,
+                    g,
+                    b,
+                })
             }
             _ => None,
         }
@@ -120,8 +125,8 @@ mod tests {
     #[test]
     fn hsl_broadcast() {
         let mut p = ColorPicker::new();
-        let out = p.apply(&BrowserMessage::SetHsl { h: 0.0, s: 1.0, l: 0.5 });
-        assert!(matches!(out, Some(BrowserMessage::PrimaryColorChanged { r: 255, g: 0, b: 0 })));
+        let out = p.apply(&BrowserMessage::SetHslTarget { h: 0.0, s: 1.0, l: 0.5, target: ColorTarget::Primary });
+        assert!(matches!(out, Some(BrowserMessage::ColorChanged { r: 255, g: 0, b: 0, .. })));
         assert!(matches!(
             p.apply(&BrowserMessage::OpenColorPicker),
             Some(BrowserMessage::ColorPickerOpened)

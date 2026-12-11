@@ -13,6 +13,7 @@ ansicht = { path = "../ansicht" }
 tagfilter = { path = "../tagfilter" }
 menue = { path = "../menue" }
 colorpicker = { path = "../colorpicker" }
+store = { path = "../store" }
 tokio = { workspace = true }
 tokio-stream = { version = "0.1", features = ["sync"] }
 serde_json = "1"

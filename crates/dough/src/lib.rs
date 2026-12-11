@@ -98,6 +98,10 @@ impl Dough {
                     None => false,
                 }
             }
+            BrowserMessage::RestoreWindows { windows } => {
+                self.windows = windows.clone();
+                true
+            }
             BrowserMessage::CloseWindow { window_id } => {
                 let before = self.windows.len();
                 self.windows.retain(|w| &w.id != window_id);
