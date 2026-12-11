@@ -4,7 +4,7 @@ use browser_core::{
     BrowserMessage, BrowserModule, DockEdge, HandleSide, HistoryEntry, ModuleInfo, ViewMode,
     WindowState, ResizeMode, ALL_VIEW_MODES,
 };
-use colorpicker::hsv_to_rgb;
+
 use dough::Dough;
 use framer::{DomElement, DomNode, Framer, ObjectDocument};
 use history::History;
@@ -41,11 +41,9 @@ pub struct App {
     // Fenster-Menü
     modules: Vec<ModuleInfo>,
     menu_panel: Option<String>,
-    // Primärfarbe + Colorpicker-State
+    // Primärfarbe + Colorpicker-State (HSL)
     primary_color: [u8; 3],
-    wheel_hue: f32,
-    wheel_sat: f32,
-    wheel_bright: f32,
+    hsl: [f32; 3],
     cursor: (f32, f32),
     window_size: (f32, f32),
     dragging: Option<DragMode>,
@@ -61,6 +59,7 @@ enum DragMode {
 pub enum Message {
     UrlInputChanged(String),
     UrlSubmitted,
+    FocusUrlInput,
     VdomRendered(String),
     LoadFinished { url: String, success: bool },
     WindowsUpdated(Vec<WindowState>),
@@ -80,8 +79,9 @@ pub enum Message {
     OpenColorPicker,
     ColorPickerOpened,
     PrimaryColorChanged { r: u8, g: u8, b: u8 },
-    WheelPicked { hue: f32, sat: f32 },
-    BrightnessChanged(f32),
+    HChanged(f32),
+    SChanged(f32),
+    LChanged(f32),
     ToggleCollapse(String),
     StartDrag(String),
     StartResize(String),
@@ -178,10 +178,11 @@ impl App {
                         y,
                     };
                     // gestaffelte Startpositionen, damit sich Fenster nicht überdecken
-                    let _ = tx_dough.send(mk("address-bar", "Adressleiste", 320.0, 72.0, ResizeMode::Horizontal, 60.0, 60.0)).await;
+                    let _ = tx_dough.send(mk("address-bar", "Adressleiste", 320.0, 84.0, ResizeMode::Horizontal, 60.0, 60.0)).await;
                     let _ = tx_dough.send(mk("history", "History", 320.0, 320.0, ResizeMode::Both, 400.0, 60.0)).await;
-                    let _ = tx_dough.send(mk("Ansicht", "Ansicht", 240.0, 200.0, ResizeMode::Both, 60.0, 160.0)).await;
+                    let _ = tx_dough.send(mk("Ansicht", "Ansicht", 240.0, 200.0, ResizeMode::Both, 60.0, 170.0)).await;
                     let _ = tx_dough.send(mk("Tag-Filter", "Tag-Filter", 360.0, 400.0, ResizeMode::Both, 320.0, 400.0)).await;
+                    let _ = tx_dough.send(mk("Einstellungen", "Einstellungen", 240.0, 160.0, ResizeMode::Both, 740.0, 60.0)).await;
                 }
             },
             |_| Message::Noop,
@@ -229,12 +230,11 @@ impl App {
             modules: vec![
                 ModuleInfo { name: "Adressleiste".to_string(), enabled: true },
                 ModuleInfo { name: "History".to_string(), enabled: true },
+                ModuleInfo { name: "Einstellungen".to_string(), enabled: true },
             ],
             menu_panel: None,
             primary_color: [70, 130, 230],
-            wheel_hue: 210.0,
-            wheel_sat: 0.7,
-            wheel_bright: 0.9,
+            hsl: [210.0, 0.65, 0.55],
             cursor: (0.0, 0.0),
             window_size: (800.0, 600.0),
             dragging: None,
@@ -264,12 +264,36 @@ impl App {
             .unwrap_or(true)
     }
 
+    fn sync_primary_from_hsl(&mut self) {
+        let (r, g, b) = colorpicker::hsl_to_rgb(self.hsl[0], self.hsl[1], self.hsl[2]);
+        self.primary_color = [r, g, b];
+    }
+
+    fn send_hsl(&self) -> Task<Message> {
+        let hsl = self.hsl;
+        let tx = self.tx_cp.clone();
+        Task::perform(
+            async move {
+                let _ = tx
+                    .send(BrowserMessage::SetHsl {
+                        h: hsl[0],
+                        s: hsl[1],
+                        l: hsl[2],
+                    })
+                    .await;
+            },
+            |_| Message::Noop,
+        )
+        .discard()
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::UrlInputChanged(value) => {
                 self.url_input = value;
                 Task::none()
             }
+            Message::FocusUrlInput => text_input::focus(text_input::Id::new("url-input")),
             Message::UrlSubmitted => self.navigate(),
             Message::VdomRendered(content) => {
                 self.document = serde_json::from_str::<ObjectDocument>(&content).ok();
@@ -463,34 +487,20 @@ impl App {
                 self.primary_color = [r, g, b];
                 Task::none()
             }
-            Message::WheelPicked { hue, sat } => {
-                self.wheel_hue = hue;
-                self.wheel_sat = sat;
-                let (r, g, b) = hsv_to_rgb(hue, sat, self.wheel_bright);
-                self.primary_color = [r, g, b];
-                let tx = self.tx_cp.clone();
-                Task::perform(
-                    async move {
-                        let _ = tx
-                            .send(BrowserMessage::SetWheelColor { hue, sat })
-                            .await;
-                    },
-                    |_| Message::Noop,
-                )
-                .discard()
+            Message::HChanged(v) => {
+                self.hsl[0] = v;
+                self.sync_primary_from_hsl();
+                self.send_hsl()
             }
-            Message::BrightnessChanged(bright) => {
-                self.wheel_bright = bright;
-                let (r, g, b) = hsv_to_rgb(self.wheel_hue, self.wheel_sat, bright);
-                self.primary_color = [r, g, b];
-                let tx = self.tx_cp.clone();
-                Task::perform(
-                    async move {
-                        let _ = tx.send(BrowserMessage::SetBrightness { bright }).await;
-                    },
-                    |_| Message::Noop,
-                )
-                .discard()
+            Message::SChanged(v) => {
+                self.hsl[1] = v / 100.0;
+                self.sync_primary_from_hsl();
+                self.send_hsl()
+            }
+            Message::LChanged(v) => {
+                self.hsl[2] = v / 100.0;
+                self.sync_primary_from_hsl();
+                self.send_hsl()
             }
             Message::ModuleToggled { name, enabled } => {
                 if let Some(m) = self.modules.iter_mut().find(|m| m.name == name) {
@@ -502,10 +512,11 @@ impl App {
                         if enabled {
                             let all_edges = vec![DockEdge::Top, DockEdge::Bottom, DockEdge::Left, DockEdge::Right];
                             let (w, h) = match name.as_str() {
-                                "Adressleiste" => (320.0, 72.0),
+                                "Adressleiste" => (320.0, 84.0),
                                 "History" => (320.0, 320.0),
                                 "Ansicht" => (240.0, 200.0),
                                 "Tag-Filter" => (360.0, 400.0),
+                                "Einstellungen" => (240.0, 160.0),
                                 _ => (300.0, 150.0),
                             };
                             let _ = tx
@@ -699,12 +710,30 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        // Menüzeile oben
-        let menu = row![
-            button(text("Fenster")).on_press(Message::ToggleMenuPanel("Fenster".to_string())),
-            button(text("Ansicht")).on_press(Message::ToggleMenuPanel("Ansicht".to_string())),
-        ]
-        .spacing(8);
+        // Menü als Leiste am oberen Bildschirmrand (Text-Menüpunkt, kein Button)
+        let menu = container(
+            row![mouse_area(
+                container(text("Fenster").size(13))
+                    .padding(iced::Padding { top: 4.0, right: 12.0, bottom: 4.0, left: 12.0 })
+                    .style(|theme: &iced::Theme| container::Style {
+                        background: Some(iced::Background::Color(theme.palette().primary)),
+                        border: Border { radius: 3.0.into(), ..Border::default() },
+                        ..container::Style::default()
+                    }),
+            )
+            .on_press(Message::ToggleMenuPanel("Fenster".to_string()))]
+            .spacing(2),
+        )
+        .width(Length::Fill)
+        .style(|theme: &iced::Theme| container::Style {
+            background: Some(iced::Background::Color(theme.palette().background)),
+            border: Border {
+                color: theme.palette().text,
+                width: 0.0,
+                radius: 0.0.into(),
+            },
+            ..container::Style::default()
+        });
 
         // Fenster nach Dock-Position aufteilen
         let mut top = row![].spacing(4);
@@ -772,7 +801,7 @@ impl App {
                 }
                 "Ansicht" => column![
                     text("Ansicht").size(13),
-                    button(text("Primärfarbe")).on_press(Message::OpenColorPicker),
+                    text("Primärfarbe: siehe Einstellungen-Fenster").size(11),
                 ]
                 .spacing(6)
                 .padding(8)
@@ -873,13 +902,18 @@ impl App {
         .on_press(Message::FocusWindow(win.id.clone()));
 
         let content: Element<'a, Message> = if win.id == "address-bar" {
-            row![text_input("URL eingeben...", &self.url_input)
-                .on_input(Message::UrlInputChanged)
-                .on_submit(Message::UrlSubmitted)
-                .size(16)
-                .padding(10)]
-            .spacing(10)
-            .padding(8)
+            // explizite ID + Fokus per Klick, damit die Eingabe sicher angenommen wird
+            let input_id = text_input::Id::new("url-input");
+            mouse_area(
+                text_input("URL eingeben...", &self.url_input)
+                    .id(input_id.clone())
+                    .on_input(Message::UrlInputChanged)
+                    .on_submit(Message::UrlSubmitted)
+                    .size(16)
+                    .padding(10)
+                    .width(Length::Fill),
+            )
+            .on_press(Message::FocusUrlInput)
             .into()
         } else if win.id == "history" {
             let mut list = column![].spacing(2).padding(4);
@@ -900,6 +934,11 @@ impl App {
             self.view_tagfilter_panel()
         } else if win.id == "Colorpicker" {
             self.view_colorpicker_panel()
+        } else if win.id == "Einstellungen" {
+            column![button(text("Primärfarbe")).on_press(Message::OpenColorPicker)]
+                .spacing(6)
+                .padding(8)
+                .into()
         } else {
             container(text(&win.title)).padding(8).into()
         };
@@ -1015,19 +1054,12 @@ impl App {
         scrollable(col).height(Length::Fill).into()
     }
 
-    /// Colorpicker-Modal: Farbrad (Canvas) + Helligkeits-Slider + Vorschau.
+    /// Colorpicker: drei Range-Slider (H, S, L) + Farbfeld in Echtzeit + Hex-Anzeige.
     fn view_colorpicker_panel<'a>(&'a self) -> Element<'a, Message> {
-        let wheel = canvas::Canvas::new(Wheel {
-            hue: self.wheel_hue,
-            sat: self.wheel_sat,
-            bright: self.wheel_bright,
-        })
-        .width(Length::Fixed(200.0))
-        .height(Length::Fixed(200.0));
         let [r, g, b] = self.primary_color;
-        let preview = container(text(""))
-            .width(Length::Fixed(40.0))
-            .height(Length::Fixed(20.0))
+        let field = container(text(""))
+            .width(Length::Fill)
+            .height(Length::Fixed(36.0))
             .style(move |_t: &iced::Theme| container::Style {
                 background: Some(iced::Background::Color(Color::from_rgb8(r, g, b))),
                 border: Border {
@@ -1038,13 +1070,14 @@ impl App {
                 ..container::Style::default()
             });
         column![
-            wheel,
-            row![text("Helligkeit").size(12), slider(0.0..=1.0, self.wheel_bright, Message::BrightnessChanged).width(Length::Fill)].spacing(8),
-            row![preview, text(format!("#{:02X}{:02X}{:02X}", r, g, b)).size(12)].spacing(8),
+            field,
+            row![text("H").size(12).width(Length::Fixed(14.0)), slider(0.0..=360.0, self.hsl[0], Message::HChanged).width(Length::Fill)].spacing(8),
+            row![text("S").size(12).width(Length::Fixed(14.0)), slider(0.0..=100.0, self.hsl[1] * 100.0, Message::SChanged).width(Length::Fill)].spacing(8),
+            row![text("L").size(12).width(Length::Fixed(14.0)), slider(0.0..=100.0, self.hsl[2] * 100.0, Message::LChanged).width(Length::Fill)].spacing(8),
+            text(format!("#{:02X}{:02X}{:02X}", r, g, b)).size(12),
         ]
         .spacing(8)
         .padding(8)
-        .align_x(iced::alignment::Horizontal::Center)
         .into()
     }
 
@@ -1297,123 +1330,6 @@ fn view_webpage<'a>(el: &'a DomElement, app: &'a App) -> Element<'a, Message> {
     }
 }
 
-/// Farbrad: zeichnet HSV-Kreis; Klick wählt Hue (Winkel) + Saturation (Radius).
-struct Wheel {
-    hue: f32,
-    sat: f32,
-    bright: f32,
-}
-
-impl canvas::Program<Message> for Wheel {
-    type State = bool; // linke Maustaste gedrückt?
-
-    fn update(
-        &self,
-        state: &mut Self::State,
-        event: canvas::Event,
-        bounds: Rectangle,
-        cursor: mouse::Cursor,
-    ) -> (event::Status, Option<Message>) {
-        let pick = |pos: iced::Point| -> Option<(f32, f32)> {
-            let c = bounds.center();
-            let max_r = bounds.width.min(bounds.height) / 2.0 - 6.0;
-            if max_r <= 0.0 {
-                return None;
-            }
-            let dx = pos.x - c.x;
-            let dy = pos.y - c.y;
-            let r = (dx * dx + dy * dy).sqrt();
-            if r <= max_r {
-                let hue = (dy.atan2(dx).to_degrees() + 360.0) % 360.0;
-                Some((hue, (r / max_r).min(1.0)))
-            } else {
-                None
-            }
-        };
-        match event {
-            canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                *state = true;
-                if let Some(pos) = cursor.position_in(bounds) {
-                    if let Some((hue, sat)) = pick(pos) {
-                        return (event::Status::Captured, Some(Message::WheelPicked { hue, sat }));
-                    }
-                }
-            }
-            canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                if *state {
-                    if let Some(pos) = cursor.position_in(bounds) {
-                        if let Some((hue, sat)) = pick(pos) {
-                            return (event::Status::Captured, Some(Message::WheelPicked { hue, sat }));
-                        }
-                    }
-                }
-            }
-            canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                *state = false;
-            }
-            _ => {}
-        }
-        (event::Status::Ignored, None)
-    }
-
-    fn draw(
-        &self,
-        _state: &Self::State,
-        renderer: &iced::Renderer,
-        _theme: &iced::Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        use iced::widget::canvas::{Frame, Path};
-        let mut frame = Frame::new(renderer, bounds.size());
-        let c = bounds.center();
-        let max_r = bounds.width.min(bounds.height) / 2.0 - 6.0;
-        const SEGMENTS: usize = 72;
-        const RINGS: usize = 10;
-        for i in 0..SEGMENTS {
-            let a0 = i as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
-            let a1 = (i + 1) as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
-            let hue = i as f32 / SEGMENTS as f32 * 360.0;
-            for ring in 0..RINGS {
-                let r0 = max_r * ring as f32 / RINGS as f32;
-                let r1 = max_r * (ring + 1) as f32 / RINGS as f32;
-                let sat = (ring as f32 + 0.5) / RINGS as f32;
-                let (r, g, b) = hsv_to_rgb(hue, sat, self.bright);
-                let path = Path::new(|p| {
-                    p.move_to(c);
-                    p.line_to(iced::Point::new(c.x + r0 * a0.cos(), c.y + r0 * a0.sin()));
-                    p.line_to(iced::Point::new(c.x + r1 * a1.cos(), c.y + r1 * a1.sin()));
-                    p.close();
-                });
-                frame.fill(
-                    &path,
-                    Color::from_rgb8(r, g, b),
-                );
-            }
-        }
-        // Marker der aktuellen Auswahl
-        let a = self.hue.to_radians();
-        let rr = max_r * self.sat;
-        frame.fill(
-            &Path::circle(
-                iced::Point::new(c.x + rr * a.cos(), c.y + rr * a.sin()),
-                5.0,
-            ),
-            Color::WHITE,
-        );
-        vec![frame.into_geometry()]
-    }
-}
-
-/// Ordnet einem Modulnamen seine dough-Fenster-ID zu.
-fn window_id_for_module(name: &str) -> String {
-    match name {
-        "Adressleiste" => "address-bar".to_string(),
-        "History" => "history".to_string(),
-        other => other.to_string(),
-    }
-}
-
 /// Richtungs-Icon für den Resize-Griff: ↔ horizontal, ↕ vertikal, ⤡ beides (als Linien gezeichnet).
 struct ResizeIcon {
     mode: ResizeMode,
@@ -1453,7 +1369,6 @@ impl canvas::Program<Message> for ResizeIcon {
         };
         match self.mode {
             ResizeMode::Horizontal => {
-                // ↔
                 line(1.0, h / 2.0, w - 1.0, h / 2.0);
                 line(3.0, h / 2.0 - 2.5, 1.0, h / 2.0);
                 line(3.0, h / 2.0 + 2.5, 1.0, h / 2.0);
@@ -1461,7 +1376,6 @@ impl canvas::Program<Message> for ResizeIcon {
                 line(w - 3.0, h / 2.0 + 2.5, w - 1.0, h / 2.0);
             }
             ResizeMode::Vertical => {
-                // ↕
                 line(w / 2.0, 1.0, w / 2.0, h - 1.0);
                 line(w / 2.0 - 2.5, 3.0, w / 2.0, 1.0);
                 line(w / 2.0 + 2.5, 3.0, w / 2.0, 1.0);
@@ -1469,12 +1383,20 @@ impl canvas::Program<Message> for ResizeIcon {
                 line(w / 2.0 + 2.5, h - 3.0, w / 2.0, h - 1.0);
             }
             ResizeMode::Both => {
-                // ⤡ (diagonal mit Pfeilspitze)
                 line(1.0, h - 1.0, w - 1.0, 1.0);
                 line(w - 5.0, 1.0, w - 1.0, 1.0);
                 line(w - 1.0, 5.0, w - 1.0, 1.0);
             }
         }
         vec![frame.into_geometry()]
+    }
+}
+
+/// Ordnet einem Modulnamen seine dough-Fenster-ID zu.
+fn window_id_for_module(name: &str) -> String {
+    match name {
+        "Adressleiste" => "address-bar".to_string(),
+        "History" => "history".to_string(),
+        other => other.to_string(),
     }
 }

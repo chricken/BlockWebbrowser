@@ -116,14 +116,11 @@ pub enum BrowserMessage {
     OpenColorPicker,
     /// colorpicker → App: Modal geöffnet (App legt dough-Fenster an)
     ColorPickerOpened,
-    /// App → colorpicker: Farbe aus Farbrad gewählt
-    SetWheelColor {
-        hue: f32,
-        sat: f32,
-    },
-    /// App → colorpicker: Helligkeit geändert
-    SetBrightness {
-        bright: f32,
+    /// App → colorpicker: Farbe per HSL-Slider eingestellt (h: 0..360, s/l: 0..1)
+    SetHsl {
+        h: f32,
+        s: f32,
+        l: f32,
     },
     /// colorpicker → App: Primärfarbe geändert
     PrimaryColorChanged {
