@@ -6,6 +6,7 @@
 - [ ] Lokale Dateien laden (`file://` URLs)
 
 ## Mittelfristig
+- [ ] Ansichts-Modus "Webseite" als echtes Layout verbessern (CSS-Styling)
 - [ ] CSS-Parser und basic Styling (Farben, Schriftgrößen, Abstände)
 - [ ] Layout-Engine (Box-Modell, basic Flow-Layout)
 - [ ] Hyperlinks klickbar machen (Klick → Navigate)

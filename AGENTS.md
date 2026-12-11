@@ -31,4 +31,13 @@ Die Adressleiste soll einfach ein Eingabefeld sein, das den gewünschten Pfad en
 Sie wird in einem Fenster des Fenstermanagers **dough** angezeigt.
 
 ### dough (Fenstermanager)
-Eigenes Modul, das Fenster verwaltet. Fenster sind floating Elemente mit einem Anfasser (gerasterte Fläche, oben oder links) zum Verschieben. Fenster können an den Rand des Programmfensters andocken; beim Anlegen wird dem Fenstermanager als Parameter mitgegeben, an welchen Kanten (Top/Bottom/Left/Right) das Element andocken darf.
+Eigenes Modul, das Fenster verwaltet. Fenster sind floating Elemente mit einem Anfasser (gerasterte Fläche, oben oder links) zum Verschieben. Fenster können an den Rand des Programmfensters andocken; beim Anlegen wird dem Fenstermanager als Parameter mitgegeben, an welchen Kanten (Top/Bottom/Left/Right) das Element andocken darf. Klick auf ein Fenster holt es in den Vordergrund (Z-Order). Fenster sind per Resize-Griff skalierbar.
+
+### Ansicht (ansicht)
+Modul zur Umschaltung der Inhalts-Ansicht: Umrisse (Kästen), Baum (auf-/zuklappbar), Graph (Knoten/Verbindungen), Webseite (normale Darstellung). Plus Haken "Inhalte anzeigen" (blendet Textknoten aus).
+
+### Tag-Filter (tagfilter)
+Modul zur Auswahl, welche HTML-Tags in welcher Ansicht dargestellt werden. Alle HTML-Tags thematisch gruppiert (Struktur, Text, Medien, Formulare, Tabellen, Sonstiges), pro Tag 4 Haken (eine pro Ansicht); Gruppen-Haken schalten alle Mitglieder der Gruppe.
+
+### Menü
+Oben in der App gibt es ein Menü mit dem Punkt "Fenster": hier kann jedes registrierte Modul per Switch de-/aktiviert werden.

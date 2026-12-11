@@ -13,3 +13,4 @@
 - Git-Repository initialisiert, erster Commit.
 - Fenstermanager **dough** als eigenes Crate: Fenster mit Anfasser (oben/links), Drag per Maus, Andocken an erlaubten Kanten (Parameter bei CreateWindow). Adressleiste läuft in einem dough-Fenster.
 - History-Manager als eigenes Crate in einem zweiten dough-Fenster: alle geladenen Seiten (neueste zuerst), Klick lädt die Seite erneut.
+- Ansicht-Modul (Umrisse/Baum/Graph/Webseite + Inhalts-Haken) und Tag-Filter-Modul (thematische Tag-Gruppen, 4 Haken pro Tag/Gruppe je Ansicht) als dough-Fenster; Fenster-Menü mit Modul-Switches; Klick auf dough-Fenster bringt es in den Vordergrund.
