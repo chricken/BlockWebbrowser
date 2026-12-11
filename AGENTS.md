@@ -39,5 +39,8 @@ Modul zur Umschaltung der Inhalts-Ansicht: Umrisse (Kästen), Baum (auf-/zuklapp
 ### Tag-Filter (tagfilter)
 Modul zur Auswahl, welche HTML-Tags in welcher Ansicht dargestellt werden. Alle HTML-Tags thematisch gruppiert (Struktur, Text, Medien, Formulare, Tabellen, Sonstiges), pro Tag 4 Haken (eine pro Ansicht); Gruppen-Haken schalten alle Mitglieder der Gruppe.
 
-### Menü
-Oben in der App gibt es ein Menü mit dem Punkt "Fenster": hier kann jedes registrierte Modul per Switch de-/aktiviert werden.
+### Menü (menue)
+Eigenes Modul. Oben in der App gibt es eine Menüzeile mit den Punkten "Fenster" (Switch pro registriertem Modul, inkl. Adressleiste und History) und "Ansicht" (Eintrag "Primärfarbe"). Das ausgeklappte Panel legt sich als Overlay über die Inhalte und wirft einen leichten Schatten.
+
+### Colorpicker (colorpicker)
+Eigenes Modul. Menüpunkt Ansicht → "Primärfarbe" öffnet ein Modal (zentriertes dough-Fenster, nicht andockbar) mit Farbrad (Hue/Sat per Canvas-Klick) und Range-Schieber für die Helligkeit. Die gewählte Primärfarbe wird als Theme-Primary gesetzt und färbt alle aktiven Elemente (Buttons, Griffe, Radio/Checkboxen).
