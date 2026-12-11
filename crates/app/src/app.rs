@@ -287,6 +287,11 @@ impl App {
                 .discard()
             }
             Message::WindowsUpdated(windows) => {
+                // Fenster-Menü synchronisieren: Haken aus, wenn das Fenster geschlossen wurde
+                for m in self.modules.iter_mut() {
+                    let wid = window_id_for_module(&m.name);
+                    m.enabled = windows.iter().any(|w| w.id == wid);
+                }
                 if let Some(drag_id) = self.dragging.as_ref().map(|d| match d {
                     DragMode::Move(id, ..) | DragMode::Resize(id, ..) => id.clone(),
                 }) {
@@ -692,8 +697,24 @@ impl App {
         let base = column![menu, top, middle, bottom].spacing(4).padding(10);
 
         let mut layers: Vec<Element<'_, Message>> = vec![base.into()];
+        for w in floating {
+            layers.push(
+                container(self.view_window(w))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .padding(Padding {
+                        top: w.y,
+                        left: w.x,
+                        right: 0.0,
+                        bottom: 0.0,
+                    })
+                    .align_x(iced::alignment::Horizontal::Left)
+                    .align_y(iced::alignment::Vertical::Top)
+                    .into(),
+            );
+        }
 
-        // Ausgeklapptes Menü-Panel als Overlay über allem, mit leichtem Schatten
+        // Ausgeklapptes Menü-Panel als oberstes Overlay über allen Fenstern, mit leichtem Schatten
         if let Some(panel) = &self.menu_panel {
             let content: Element<'_, Message> = match panel.as_str() {
                 "Fenster" => {
@@ -749,23 +770,6 @@ impl App {
                 .align_x(iced::alignment::Horizontal::Left)
                 .align_y(iced::alignment::Vertical::Top)
                 .into(),
-            );
-        }
-
-        for w in floating {
-            layers.push(
-                container(self.view_window(w))
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .padding(Padding {
-                        top: w.y,
-                        left: w.x,
-                        right: 0.0,
-                        bottom: 0.0,
-                    })
-                    .align_x(iced::alignment::Horizontal::Left)
-                    .align_y(iced::alignment::Vertical::Top)
-                    .into(),
             );
         }
         stack(layers).into()
@@ -1256,31 +1260,53 @@ struct Wheel {
 }
 
 impl canvas::Program<Message> for Wheel {
-    type State = ();
+    type State = bool; // linke Maustaste gedrückt?
 
     fn update(
         &self,
-        _state: &mut Self::State,
+        state: &mut Self::State,
         event: canvas::Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> (event::Status, Option<Message>) {
-        if let canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event {
-            if let Some(pos) = cursor.position_in(bounds) {
-                let c = bounds.center();
-                let max_r = bounds.width.min(bounds.height) / 2.0 - 6.0;
-                let dx = pos.x - c.x;
-                let dy = pos.y - c.y;
-                let r = (dx * dx + dy * dy).sqrt();
-                if r <= max_r && max_r > 0.0 {
-                    let hue = (dy.atan2(dx).to_degrees() + 360.0) % 360.0;
-                    let sat = (r / max_r).min(1.0);
-                    return (
-                        event::Status::Captured,
-                        Some(Message::WheelPicked { hue, sat }),
-                    );
+        let pick = |pos: iced::Point| -> Option<(f32, f32)> {
+            let c = bounds.center();
+            let max_r = bounds.width.min(bounds.height) / 2.0 - 6.0;
+            if max_r <= 0.0 {
+                return None;
+            }
+            let dx = pos.x - c.x;
+            let dy = pos.y - c.y;
+            let r = (dx * dx + dy * dy).sqrt();
+            if r <= max_r {
+                let hue = (dy.atan2(dx).to_degrees() + 360.0) % 360.0;
+                Some((hue, (r / max_r).min(1.0)))
+            } else {
+                None
+            }
+        };
+        match event {
+            canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                *state = true;
+                if let Some(pos) = cursor.position_in(bounds) {
+                    if let Some((hue, sat)) = pick(pos) {
+                        return (event::Status::Captured, Some(Message::WheelPicked { hue, sat }));
+                    }
                 }
             }
+            canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if *state {
+                    if let Some(pos) = cursor.position_in(bounds) {
+                        if let Some((hue, sat)) = pick(pos) {
+                            return (event::Status::Captured, Some(Message::WheelPicked { hue, sat }));
+                        }
+                    }
+                }
+            }
+            canvas::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                *state = false;
+            }
+            _ => {}
         }
         (event::Status::Ignored, None)
     }
@@ -1331,5 +1357,14 @@ impl canvas::Program<Message> for Wheel {
             Color::WHITE,
         );
         vec![frame.into_geometry()]
+    }
+}
+
+/// Ordnet einem Modulnamen seine dough-Fenster-ID zu.
+fn window_id_for_module(name: &str) -> String {
+    match name {
+        "Adressleiste" => "address-bar".to_string(),
+        "History" => "history".to_string(),
+        other => other.to_string(),
     }
 }
