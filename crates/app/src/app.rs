@@ -1,12 +1,16 @@
 use address_bar::AddressBar;
+use ansicht::Ansicht;
 use browser_core::{
-    BrowserMessage, BrowserModule, DockEdge, HandleSide, HistoryEntry, WindowState,
+    BrowserMessage, BrowserModule, DockEdge, HandleSide, HistoryEntry, ModuleInfo, ViewMode,
+    WindowState, ALL_VIEW_MODES,
 };
 use dough::Dough;
 use framer::{DomElement, DomNode, Framer, ObjectDocument};
 use history::History;
-use iced::widget::{column, container, mouse_area, row, scrollable, stack, text, text_input};
-use iced::{event, mouse, window, Alignment, Border, Element, Length, Padding, Subscription, Task};
+use iced::widget::{button, checkbox, column, container, mouse_area, radio, row, scrollable, stack, text, text_input};
+use iced::{event, mouse, window, Border, Element, Length, Padding, Subscription, Task};
+use std::collections::{HashMap, HashSet};
+use tagfilter::TAG_GROUPS;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::StreamExt;
@@ -21,19 +25,26 @@ pub struct App {
     tx_bar: mpsc::Sender<BrowserMessage>,
     tx_dough: mpsc::Sender<BrowserMessage>,
     tx_hist: mpsc::Sender<BrowserMessage>,
+    tx_ans: mpsc::Sender<BrowserMessage>,
+    tx_tagf: mpsc::Sender<BrowserMessage>,
     windows: Vec<WindowState>,
     history: Vec<HistoryEntry>,
+    // Ansichts-Zustand (gespiegelt aus den Modulen ansicht/tagfilter)
+    mode: ViewMode,
+    show_content: bool,
+    tag_vis: HashMap<String, [bool; 4]>,
+    collapsed: HashSet<String>,
+    // Fenster-Menü
+    modules: Vec<ModuleInfo>,
+    menu_open: bool,
     cursor: (f32, f32),
     window_size: (f32, f32),
-    /// Drag-Modus: Fenster verschieben oder Größe ändern
     dragging: Option<DragMode>,
 }
 
 #[derive(Debug, Clone)]
 enum DragMode {
-    /// Verschieben: (window_id, Offset Cursor→Fensterposition)
     Move(String, f32, f32),
-    /// Größe ändern: (window_id, Start-Breite, Start-Höhe, Cursor-Start)
     Resize(String, f32, f32, f32, f32),
 }
 
@@ -46,9 +57,21 @@ pub enum Message {
     WindowsUpdated(Vec<WindowState>),
     HistoryUpdated(Vec<HistoryEntry>),
     HistoryEntryClicked(String),
+    ViewModeChanged(ViewMode),
+    ContentVisibilityChanged(bool),
+    TagVisibilityChanged { tag: String, view: ViewMode, visible: bool },
+    RegisterModule(String),
+    SetViewMode(ViewMode),
+    SetShowContent(bool),
+    SetTagVisible { tag: String, view: ViewMode, visible: bool },
+    SetGroupVisible { group: String, view: ViewMode, visible: bool },
+    ToggleWindowMenu,
+    ModuleToggled { name: String, enabled: bool },
+    ToggleCollapse(String),
     StartDrag(String),
     StartResize(String),
     ReleaseDrag,
+    FocusWindow(String),
     CloseWindow(String),
     CursorMoved(f32, f32),
     WindowResized(f32, f32),
@@ -57,98 +80,91 @@ pub enum Message {
 
 impl App {
     pub fn new() -> (Self, Task<Message>) {
-        // Modul-Kanäle: App → Adressleiste → Framer → App; App → dough → App
         let (tx_bar, rx_bar) = mpsc::channel::<BrowserMessage>(32);
         let (tx_framer, rx_framer) = mpsc::channel::<BrowserMessage>(32);
         let (tx_dough, rx_dough) = mpsc::channel::<BrowserMessage>(32);
         let (tx_hist, rx_hist) = mpsc::channel::<BrowserMessage>(32);
+        let (tx_ans, rx_ans) = mpsc::channel::<BrowserMessage>(32);
+        let (tx_tagf, rx_tagf) = mpsc::channel::<BrowserMessage>(32);
         let (tx_app, rx_app) = mpsc::channel::<BrowserMessage>(32);
 
         let bar_task = Task::perform(
-            async move {
-                AddressBar.run(rx_bar, tx_framer).await;
-            },
+            async move { AddressBar.run(rx_bar, tx_framer).await },
             |_| Message::Noop,
         )
         .discard();
 
         let tx_app_framer = tx_app.clone();
         let framer_task = Task::perform(
-            async move {
-                Framer::new().run(rx_framer, tx_app_framer).await;
-            },
+            async move { Framer::new().run(rx_framer, tx_app_framer).await },
             |_| Message::Noop,
         )
         .discard();
 
         let tx_app_dough = tx_app.clone();
         let dough_task = Task::perform(
-            async move {
-                Dough::new().run(rx_dough, tx_app_dough).await;
-            },
+            async move { Dough::new().run(rx_dough, tx_app_dough).await },
             |_| Message::Noop,
         )
         .discard();
 
         let tx_app_hist = tx_app.clone();
         let history_task = Task::perform(
-            async move {
-                History::new().run(rx_hist, tx_app_hist).await;
-            },
+            async move { History::new().run(rx_hist, tx_app_hist).await },
             |_| Message::Noop,
         )
         .discard();
 
-        // Adressleiste und History als dough-Fenster anlegen (dürfen an alle Kanten andocken)
+        let tx_app_ans = tx_app.clone();
+        let ansicht_task = Task::perform(
+            async move { Ansicht::new().run(rx_ans, tx_app_ans).await },
+            |_| Message::Noop,
+        )
+        .discard();
+
+        let tx_app_tagf = tx_app.clone();
+        let tagfilter_task = Task::perform(
+            async move { tagfilter::TagFilter::new().run(rx_tagf, tx_app_tagf).await },
+            |_| Message::Noop,
+        )
+        .discard();
+
+        // dough-Fenster anlegen
         let create_window_task = Task::perform(
             {
                 let tx_dough = tx_dough.clone();
                 async move {
-                    let all_edges = vec![
-                        DockEdge::Top,
-                        DockEdge::Bottom,
-                        DockEdge::Left,
-                        DockEdge::Right,
-                    ];
-                    let _ = tx_dough
-                        .send(BrowserMessage::CreateWindow {
-                            window_id: "address-bar".to_string(),
-                            title: "Adressleiste".to_string(),
-                            allowed_edges: all_edges.clone(),
-                            handle_side: HandleSide::Left,
-                            width: 320.0,
-                            height: 72.0,
-                        })
-                        .await;
-                    let _ = tx_dough
-                        .send(BrowserMessage::CreateWindow {
-                            window_id: "history".to_string(),
-                            title: "History".to_string(),
-                            allowed_edges: all_edges,
-                            handle_side: HandleSide::Left,
-                            width: 320.0,
-                            height: 320.0,
-                        })
-                        .await;
+                    let all_edges = vec![DockEdge::Top, DockEdge::Bottom, DockEdge::Left, DockEdge::Right];
+                    let mk = |id: &str, title: &str, w: f32, h: f32| BrowserMessage::CreateWindow {
+                        window_id: id.to_string(),
+                        title: title.to_string(),
+                        allowed_edges: all_edges.clone(),
+                        handle_side: HandleSide::Left,
+                        width: w,
+                        height: h,
+                    };
+                    let _ = tx_dough.send(mk("address-bar", "Adressleiste", 320.0, 72.0)).await;
+                    let _ = tx_dough.send(mk("history", "History", 320.0, 320.0)).await;
+                    let _ = tx_dough.send(mk("Ansicht", "Ansicht", 240.0, 200.0)).await;
+                    let _ = tx_dough.send(mk("Tag-Filter", "Tag-Filter", 360.0, 400.0)).await;
                 }
             },
             |_| Message::Noop,
         )
         .discard();
 
-        // Antworten der Module als Message-Stream in die GUI pumpen
         let incoming = ReceiverStream::new(rx_app).filter_map(|msg| {
             match msg {
                 BrowserMessage::VdomRendered { content } => Some(Message::VdomRendered(content)),
-                BrowserMessage::LoadFinished { url, success } => {
-                    Some(Message::LoadFinished { url, success })
+                BrowserMessage::LoadFinished { url, success } => Some(Message::LoadFinished { url, success }),
+                BrowserMessage::WindowsUpdated { windows } => Some(Message::WindowsUpdated(windows)),
+                BrowserMessage::HistoryUpdated { entries } => Some(Message::HistoryUpdated(entries)),
+                BrowserMessage::ViewModeChanged { mode } => Some(Message::ViewModeChanged(mode)),
+                BrowserMessage::ContentVisibilityChanged { show } => Some(Message::ContentVisibilityChanged(show)),
+                BrowserMessage::TagVisibilityChanged { tag, view, visible } => {
+                    Some(Message::TagVisibilityChanged { tag, view, visible })
                 }
-                BrowserMessage::WindowsUpdated { windows } => {
-                    Some(Message::WindowsUpdated(windows))
-                }
-                BrowserMessage::HistoryUpdated { entries } => {
-                    Some(Message::HistoryUpdated(entries))
-                }
+                BrowserMessage::RegisterModule { name } => Some(Message::RegisterModule(name)),
                 _ => None,
             }
         });
@@ -160,8 +176,16 @@ impl App {
             tx_bar,
             tx_dough,
             tx_hist,
+            tx_ans,
+            tx_tagf,
             windows: Vec::new(),
             history: Vec::new(),
+            mode: ViewMode::Outline,
+            show_content: true,
+            tag_vis: HashMap::new(),
+            collapsed: HashSet::new(),
+            modules: Vec::new(),
+            menu_open: false,
             cursor: (0.0, 0.0),
             window_size: (800.0, 600.0),
             dragging: None,
@@ -175,9 +199,18 @@ impl App {
                 framer_task,
                 dough_task,
                 history_task,
+                ansicht_task,
+                tagfilter_task,
                 create_window_task,
             ]),
         )
+    }
+
+    fn is_tag_visible(&self, tag: &str) -> bool {
+        self.tag_vis
+            .get(tag)
+            .map(|v| v[self.mode.index()])
+            .unwrap_or(true)
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -186,23 +219,7 @@ impl App {
                 self.url_input = value;
                 Task::none()
             }
-            Message::UrlSubmitted => {
-                let url = self.url_input.clone();
-                if url.is_empty() {
-                    return Task::none();
-                }
-                self.status = format!("Lade {}...", url);
-                self.document = None;
-
-                let tx = self.tx_bar.clone();
-                Task::perform(
-                    async move {
-                        let _ = tx.send(BrowserMessage::Navigate { url }).await;
-                    },
-                    |_| Message::Noop,
-                )
-                .discard()
-            }
+            Message::UrlSubmitted => self.navigate(),
             Message::VdomRendered(content) => {
                 self.document = serde_json::from_str::<ObjectDocument>(&content).ok();
                 Task::none()
@@ -213,40 +230,16 @@ impl App {
                 } else {
                     format!("Fehler beim Laden: {}", url)
                 };
-                // History-Modul informieren
                 let tx = self.tx_hist.clone();
                 Task::perform(
                     async move {
-                        let _ = tx
-                            .send(BrowserMessage::LoadFinished {
-                                url,
-                                success,
-                            })
-                            .await;
-                    },
-                    |_| Message::Noop,
-                )
-                .discard()
-            }
-            Message::HistoryUpdated(entries) => {
-                self.history = entries;
-                Task::none()
-            }
-            Message::HistoryEntryClicked(url) => {
-                self.url_input = url.clone();
-                self.status = format!("Lade {}...", url);
-                self.document = None;
-                let tx = self.tx_bar.clone();
-                Task::perform(
-                    async move {
-                        let _ = tx.send(BrowserMessage::Navigate { url }).await;
+                        let _ = tx.send(BrowserMessage::LoadFinished { url, success }).await;
                     },
                     |_| Message::Noop,
                 )
                 .discard()
             }
             Message::WindowsUpdated(windows) => {
-                // Während des Drags die lokale (optimistische) Position/Größe nicht überschreiben
                 if let Some(drag_id) = self.dragging.as_ref().map(|d| match d {
                     DragMode::Move(id, ..) | DragMode::Resize(id, ..) => id.clone(),
                 }) {
@@ -256,10 +249,7 @@ impl App {
                         .find(|w| w.id == drag_id)
                         .map(|w| (w.x, w.y, w.width, w.height));
                     self.windows = windows;
-                    if let (Some(pos), Some(w)) = (
-                        local,
-                        self.windows.iter_mut().find(|w| w.id == drag_id),
-                    ) {
+                    if let (Some(pos), Some(w)) = (local, self.windows.iter_mut().find(|w| w.id == drag_id)) {
                         w.x = pos.0;
                         w.y = pos.1;
                         w.width = pos.2;
@@ -270,25 +260,141 @@ impl App {
                 }
                 Task::none()
             }
+            Message::HistoryUpdated(entries) => {
+                self.history = entries;
+                Task::none()
+            }
+            Message::HistoryEntryClicked(url) => {
+                self.url_input = url.clone();
+                self.navigate()
+            }
+            Message::ViewModeChanged(mode) => {
+                self.mode = mode;
+                Task::none()
+            }
+            Message::ContentVisibilityChanged(show) => {
+                self.show_content = show;
+                Task::none()
+            }
+            Message::TagVisibilityChanged { tag, view, visible } => {
+                let entry = self.tag_vis.entry(tag).or_insert([true; 4]);
+                entry[view.index()] = visible;
+                Task::none()
+            }
+            Message::RegisterModule(name) => {
+                if !self.modules.iter().any(|m| m.name == name) {
+                    self.modules.push(ModuleInfo {
+                        name,
+                        enabled: true,
+                    });
+                }
+                Task::none()
+            }
+            Message::SetViewMode(mode) => {
+                self.mode = mode;
+                let tx = self.tx_ans.clone();
+                Task::perform(
+                    async move {
+                        let _ = tx.send(BrowserMessage::SetViewMode { mode }).await;
+                    },
+                    |_| Message::Noop,
+                )
+                .discard()
+            }
+            Message::SetShowContent(show) => {
+                self.show_content = show;
+                let tx = self.tx_ans.clone();
+                Task::perform(
+                    async move {
+                        let _ = tx.send(BrowserMessage::SetShowContent { show }).await;
+                    },
+                    |_| Message::Noop,
+                )
+                .discard()
+            }
+            Message::SetTagVisible { tag, view, visible } => {
+                let entry = self.tag_vis.entry(tag.clone()).or_insert([true; 4]);
+                entry[view.index()] = visible;
+                let tx = self.tx_tagf.clone();
+                Task::perform(
+                    async move {
+                        let _ = tx
+                            .send(BrowserMessage::SetTagVisible { tag, view, visible })
+                            .await;
+                    },
+                    |_| Message::Noop,
+                )
+                .discard()
+            }
+            Message::SetGroupVisible { group, view, visible } => {
+                if let Some((_, tags)) = TAG_GROUPS.iter().find(|(g, _)| *g == group) {
+                    for tag in *tags {
+                        let entry = self.tag_vis.entry(tag.to_string()).or_insert([true; 4]);
+                        entry[view.index()] = visible;
+                    }
+                }
+                let tx = self.tx_tagf.clone();
+                Task::perform(
+                    async move {
+                        let _ = tx
+                            .send(BrowserMessage::SetGroupVisible { group, view, visible })
+                            .await;
+                    },
+                    |_| Message::Noop,
+                )
+                .discard()
+            }
+            Message::ToggleWindowMenu => {
+                self.menu_open = !self.menu_open;
+                Task::none()
+            }
+            Message::ModuleToggled { name, enabled } => {
+                if let Some(m) = self.modules.iter_mut().find(|m| m.name == name) {
+                    m.enabled = enabled;
+                }
+                let tx = self.tx_dough.clone();
+                Task::perform(
+                    async move {
+                        if enabled {
+                            let all_edges = vec![DockEdge::Top, DockEdge::Bottom, DockEdge::Left, DockEdge::Right];
+                            let (w, h) = match name.as_str() {
+                                "Ansicht" => (240.0, 200.0),
+                                "Tag-Filter" => (360.0, 400.0),
+                                _ => (300.0, 150.0),
+                            };
+                            let _ = tx
+                                .send(BrowserMessage::CreateWindow {
+                                    window_id: name.clone(),
+                                    title: name.clone(),
+                                    allowed_edges: all_edges,
+                                    handle_side: HandleSide::Left,
+                                    width: w,
+                                    height: h,
+                                })
+                                .await;
+                        } else {
+                            let _ = tx.send(BrowserMessage::CloseWindow { window_id: name }).await;
+                        }
+                    },
+                    |_| Message::Noop,
+                )
+                .discard()
+            }
+            Message::ToggleCollapse(id) => {
+                if !self.collapsed.remove(&id) {
+                    self.collapsed.insert(id);
+                }
+                Task::none()
+            }
             Message::StartDrag(id) => {
                 if let Some(w) = self.windows.iter().find(|w| w.id == id) {
-                    self.dragging = Some(DragMode::Move(
-                        id,
-                        self.cursor.0 - w.x,
-                        self.cursor.1 - w.y,
-                    ));
+                    self.dragging = Some(DragMode::Move(id, self.cursor.0 - w.x, self.cursor.1 - w.y));
                 }
                 Task::none()
             }
             Message::StartResize(id) => {
                 if let Some(w) = self.windows.iter().find(|w| w.id == id) {
-                    self.dragging = Some(DragMode::Resize(
-                        id,
-                        w.width,
-                        w.height,
-                        self.cursor.0,
-                        self.cursor.1,
-                    ));
+                    self.dragging = Some(DragMode::Resize(id, w.width, w.height, self.cursor.0, self.cursor.1));
                 }
                 Task::none()
             }
@@ -298,23 +404,15 @@ impl App {
                     Some(DragMode::Move(id, off_x, off_y)) => {
                         let nx = (x - off_x).max(0.0);
                         let ny = (y - off_y).max(0.0);
-                        // Optimistisches lokales Update → flüssiges Ziehen ohne Roundtrip
                         if let Some(w) = self.windows.iter_mut().find(|w| &w.id == id) {
                             w.x = nx;
                             w.y = ny;
                         }
-                        // Position an dough melden (Zustand bleibt konsistent)
                         let id = id.clone();
                         let tx = self.tx_dough.clone();
                         return Task::perform(
                             async move {
-                                let _ = tx
-                                    .send(BrowserMessage::MoveWindow {
-                                        window_id: id,
-                                        x: nx,
-                                        y: ny,
-                                    })
-                                    .await;
+                                let _ = tx.send(BrowserMessage::MoveWindow { window_id: id, x: nx, y: ny }).await;
                             },
                             |_| Message::Noop,
                         )
@@ -332,11 +430,7 @@ impl App {
                         return Task::perform(
                             async move {
                                 let _ = tx
-                                    .send(BrowserMessage::ResizeWindow {
-                                        window_id: id,
-                                        width: nw,
-                                        height: nh,
-                                    })
+                                    .send(BrowserMessage::ResizeWindow { window_id: id, width: nw, height: nh })
                                     .await;
                             },
                             |_| Message::Noop,
@@ -347,20 +441,9 @@ impl App {
                 }
                 Task::none()
             }
-            Message::CloseWindow(id) => {
-                let tx = self.tx_dough.clone();
-                Task::perform(
-                    async move {
-                        let _ = tx.send(BrowserMessage::CloseWindow { window_id: id }).await;
-                    },
-                    |_| Message::Noop,
-                )
-                .discard()
-            }
             Message::ReleaseDrag => {
                 if let Some(DragMode::Move(id, _, _)) = self.dragging.take() {
-                    // Nahe an einer erlaubten Kante losgelassen → andocken
-                    if let Some(w) = self.windows.iter().find(|w| w.id == id) {
+                    if let Some(w) = self.windows.iter().find(|w| w.id == id).cloned() {
                         let (cw, ch) = self.cursor;
                         let (ww, wh) = self.window_size;
                         let edge = if cw < DOCK_SNAP_DISTANCE && w.allowed_edges.contains(&DockEdge::Left) {
@@ -379,10 +462,7 @@ impl App {
                             return Task::perform(
                                 async move {
                                     let _ = tx
-                                        .send(BrowserMessage::DockWindow {
-                                            window_id: id,
-                                            edge,
-                                        })
+                                        .send(BrowserMessage::DockWindow { window_id: id, edge })
                                         .await;
                                 },
                                 |_| Message::Noop,
@@ -390,8 +470,30 @@ impl App {
                             .discard();
                         }
                     }
+                } else {
+                    self.dragging = None;
                 }
                 Task::none()
+            }
+            Message::FocusWindow(id) => {
+                let tx = self.tx_dough.clone();
+                Task::perform(
+                    async move {
+                        let _ = tx.send(BrowserMessage::FocusWindow { window_id: id }).await;
+                    },
+                    |_| Message::Noop,
+                )
+                .discard()
+            }
+            Message::CloseWindow(id) => {
+                let tx = self.tx_dough.clone();
+                Task::perform(
+                    async move {
+                        let _ = tx.send(BrowserMessage::CloseWindow { window_id: id }).await;
+                    },
+                    |_| Message::Noop,
+                )
+                .discard()
             }
             Message::WindowResized(w, h) => {
                 self.window_size = (w, h);
@@ -401,7 +503,47 @@ impl App {
         }
     }
 
+    fn navigate(&mut self) -> Task<Message> {
+        let url = self.url_input.clone();
+        if url.is_empty() {
+            return Task::none();
+        }
+        self.status = format!("Lade {}...", url);
+        self.document = None;
+        let tx = self.tx_bar.clone();
+        Task::perform(
+            async move {
+                let _ = tx.send(BrowserMessage::Navigate { url }).await;
+            },
+            |_| Message::Noop,
+        )
+        .discard()
+    }
+
     pub fn view(&self) -> Element<'_, Message> {
+        // Menüzeile oben
+        let mut menu = row![button(text("Fenster")).on_press(Message::ToggleWindowMenu)].spacing(8);
+        if self.menu_open {
+            let mut panel = column![].spacing(4).padding(8);
+            for m in &self.modules {
+                panel = panel.push(
+                    checkbox(&m.name, m.enabled).on_toggle(move |on| Message::ModuleToggled {
+                        name: m.name.clone(),
+                        enabled: on,
+                    }),
+                );
+            }
+            menu = menu.push(container(panel).style(|theme: &iced::Theme| container::Style {
+                background: Some(iced::Background::Color(theme.palette().background)),
+                border: Border {
+                    color: theme.palette().text,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..container::Style::default()
+            }));
+        }
+
         // Fenster nach Dock-Position aufteilen
         let mut top = row![].spacing(4);
         let mut bottom = row![].spacing(4);
@@ -410,37 +552,31 @@ impl App {
         let mut floating: Vec<&WindowState> = Vec::new();
         for w in &self.windows {
             match w.docked {
-                Some(DockEdge::Top) => top = top.push(view_window(w, &self.url_input, &self.history)),
-                Some(DockEdge::Bottom) => bottom = bottom.push(view_window(w, &self.url_input, &self.history)),
-                Some(DockEdge::Left) => left = left.push(view_window(w, &self.url_input, &self.history)),
-                Some(DockEdge::Right) => right = right.push(view_window(w, &self.url_input, &self.history)),
+                Some(DockEdge::Top) => top = top.push(self.view_window(w)),
+                Some(DockEdge::Bottom) => bottom = bottom.push(self.view_window(w)),
+                Some(DockEdge::Left) => left = left.push(self.view_window(w)),
+                Some(DockEdge::Right) => right = right.push(self.view_window(w)),
                 None => floating.push(w),
             }
         }
 
-        // Hauptbereich: Status + ObjectDOM
         let doc_view: Element<'_, Message> = match &self.document {
-            Some(doc) => scrollable(view_element(&doc.root)).height(Length::Fill).into(),
+            Some(doc) => scrollable(self.view_document(&doc.root))
+                .height(Length::Fill)
+                .into(),
             None => scrollable(text("Noch keine Seite geladen."))
                 .height(Length::Fill)
                 .into(),
         };
         let content_area = column![text(&self.status), doc_view].spacing(10);
 
-        let middle = row![
-            left,
-            container(content_area).width(Length::Fill),
-            right,
-        ]
-        .spacing(4);
+        let middle = row![left, container(content_area).width(Length::Fill), right].spacing(4);
+        let base = column![menu, top, middle, bottom].spacing(4).padding(10);
 
-        let base = column![top, middle, bottom].spacing(4).padding(10);
-
-        // Schwebende Fenster als Overlay mit Offset
         let mut layers: Vec<Element<'_, Message>> = vec![base.into()];
-        for w in &floating {
+        for w in floating {
             layers.push(
-                container(view_window(w, &self.url_input, &self.history))
+                container(self.view_window(w))
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .padding(Padding {
@@ -471,11 +607,193 @@ impl App {
             _ => None,
         })
     }
+
+    fn view_window<'a>(&'a self, win: &'a WindowState) -> Element<'a, Message> {
+        let (handle_width, handle_height) = match win.handle_side {
+            HandleSide::Top => (Length::Fill, Length::Shrink),
+            HandleSide::Left => (Length::Fixed(18.0), Length::Shrink),
+        };
+        let handle = mouse_area(
+            container(grip_pattern(win.handle_side))
+                .width(handle_width)
+                .height(handle_height)
+                .padding(4)
+                .style(|theme: &iced::Theme| container::Style {
+                    border: Border {
+                        color: theme.palette().text,
+                        width: 1.0,
+                        radius: 3.0.into(),
+                    },
+                    ..container::Style::default()
+                }),
+        )
+        .on_press(Message::StartDrag(win.id.clone()));
+
+        let close_btn = button(text("X").size(12))
+            .on_press(Message::CloseWindow(win.id.clone()))
+            .padding(2);
+        let header = row![text(&win.title).size(12), iced::widget::horizontal_space(), close_btn]
+            .padding(iced::Padding { top: 2.0, right: 6.0, bottom: 2.0, left: 6.0 });
+
+        let content: Element<'a, Message> = if win.id == "address-bar" {
+            row![text_input("URL eingeben...", &self.url_input)
+                .on_input(Message::UrlInputChanged)
+                .on_submit(Message::UrlSubmitted)
+                .size(16)
+                .padding(10)]
+            .spacing(10)
+            .padding(8)
+            .into()
+        } else if win.id == "history" {
+            let mut list = column![].spacing(2).padding(4);
+            if self.history.is_empty() {
+                list = list.push(text("Noch keine Seiten besucht.").size(12));
+            }
+            for entry in &self.history {
+                list = list.push(
+                    button(text(&entry.url).size(12))
+                        .on_press(Message::HistoryEntryClicked(entry.url.clone()))
+                        .width(Length::Fill),
+                );
+            }
+            list.into()
+        } else if win.id == "Ansicht" {
+            self.view_ansicht_panel()
+        } else if win.id == "Tag-Filter" {
+            self.view_tagfilter_panel()
+        } else {
+            container(text(&win.title)).padding(8).into()
+        };
+
+        let resize_grip = mouse_area(
+            container(text(""))
+                .width(Length::Fixed(12.0))
+                .height(Length::Fixed(12.0))
+                .style(|theme: &iced::Theme| container::Style {
+                    border: Border {
+                        color: theme.palette().text,
+                        width: 2.0,
+                        radius: 2.0.into(),
+                    },
+                    ..container::Style::default()
+                }),
+        )
+        .on_press(Message::StartResize(win.id.clone()));
+        let resize_row = row![iced::widget::horizontal_space(), resize_grip];
+
+        let inner: Element<'a, Message> = column![header, content, resize_row].spacing(2).into();
+        let body: Element<'a, Message> = match win.handle_side {
+            HandleSide::Top => column![handle, inner].spacing(2).into(),
+            HandleSide::Left => row![handle, inner].spacing(2).into(),
+        };
+
+        // Klick auf das Fenster holt es in den Vordergrund
+        mouse_area(
+            container(body)
+                .width(Length::Fixed(win.width))
+                .max_height(win.height)
+                .style(|theme: &iced::Theme| container::Style {
+                    background: Some(iced::Background::Color(theme.palette().background)),
+                    border: Border {
+                        color: theme.palette().text,
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..container::Style::default()
+                }),
+        )
+        .on_press(Message::FocusWindow(win.id.clone()))
+        .into()
+    }
+
+    /// Inhalt des Ansicht-Fensters: 4 Ansichts-Radios + Inhalts-Haken.
+    fn view_ansicht_panel<'a>(&'a self) -> Element<'a, Message> {
+        let mut col = column![text("Ansicht").size(14)].spacing(6).padding(8);
+        for mode in ALL_VIEW_MODES {
+            col = col.push(
+                radio(mode.label(), mode, Some(self.mode), Message::SetViewMode).size(14),
+            );
+        }
+        col = col.push(
+            checkbox("Inhalte anzeigen", self.show_content)
+                .on_toggle(Message::SetShowContent)
+                .size(14),
+        );
+        col.into()
+    }
+
+    /// Inhalt des Tag-Filter-Fensters: thematische Gruppen, je Tag 4 Haken (pro Ansicht).
+    fn view_tagfilter_panel<'a>(&'a self) -> Element<'a, Message> {
+        let mut col = column![].spacing(6).padding(8);
+        // Kopf: 4 Haken-Spaltenbeschriftung
+        let mut head = row![text("Tag").width(Length::Fixed(90.0))].spacing(4);
+        for mode in ALL_VIEW_MODES {
+            head = head.push(text(mode.label()).size(10).width(Length::Fixed(52.0)));
+        }
+        col = col.push(head);
+        for (group, tags) in TAG_GROUPS {
+            // Gruppen-Zeile: Name + 4 Gruppen-Haken
+            let mut grow = row![text(*group).size(12).width(Length::Fixed(90.0))].spacing(4);
+            for mode in ALL_VIEW_MODES {
+                let all_visible = tags.iter().all(|t| {
+                    self.tag_vis
+                        .get(*t)
+                        .map(|v| v[mode.index()])
+                        .unwrap_or(true)
+                });
+                let g = group.to_string();
+                grow = grow.push(
+                    checkbox("", all_visible)
+                        .on_toggle(move |on| Message::SetGroupVisible {
+                            group: g.clone(),
+                            view: mode,
+                            visible: on,
+                        })
+                        .size(12)
+                        .width(Length::Fixed(52.0)),
+                );
+            }
+            col = col.push(grow);
+            for tag in *tags {
+                let mut trow = row![text(*tag).size(11).width(Length::Fixed(90.0))].spacing(4);
+                for mode in ALL_VIEW_MODES {
+                    let visible = self.is_tag_visible(tag);
+                    let tag = tag.to_string();
+                    trow = trow.push(
+                        checkbox("", visible)
+                            .on_toggle(move |on| Message::SetTagVisible {
+                                tag: tag.clone(),
+                                view: mode,
+                                visible: on,
+                            })
+                            .size(11)
+                            .width(Length::Fixed(52.0)),
+                    );
+                }
+                col = col.push(trow);
+            }
+        }
+        scrollable(col).height(Length::Fill).into()
+    }
+
+    /// Rendert das ObjectDocument in der aktuellen Ansicht.
+    fn view_document<'a>(&'a self, root: &'a DomElement) -> Element<'a, Message> {
+        match self.mode {
+            ViewMode::Outline => view_outline(root, self),
+            ViewMode::Tree => view_tree(root, self, 0),
+            ViewMode::Graph => {
+                let mut s = String::new();
+                graph_lines(root, self, 0, &mut s);
+                scrollable(text(s).font(iced::Font::MONOSPACE).size(12))
+                    .height(Length::Fill)
+                    .into()
+            }
+            ViewMode::Webpage => view_webpage(root, self),
+        }
+    }
 }
 
-/// Rendert ein dough-Fenster: Anfasser (gerastert) oben oder links,
-/// darunter der Inhalt. Der Anfasser löst Drag aus.
-/// Ein einzelner Raster-Punkt des Anfassers (gezeichnetes Quadrat, font-unabhängig).
+/// Ein einzelner Raster-Punkt des Anfassers.
 fn grip_dot<'a>() -> container::Container<'a, Message> {
     container(text(""))
         .width(Length::Fixed(3.0))
@@ -486,7 +804,6 @@ fn grip_dot<'a>() -> container::Container<'a, Message> {
         })
 }
 
-/// Gerasterter Anfasser: Punktraster (oben: 2 Zeilen, links: 2 Spalten).
 fn grip_pattern<'a>(side: HandleSide) -> Element<'a, Message> {
     let dot = grip_dot;
     match side {
@@ -505,124 +822,32 @@ fn grip_pattern<'a>(side: HandleSide) -> Element<'a, Message> {
     }
 }
 
-fn view_window<'a>(
-    win: &'a WindowState,
-    url_input: &'a str,
-    history: &'a [HistoryEntry],
-) -> Element<'a, Message> {
-    // Anfasser: gerasterte Fläche, oben oder links, so groß wie der Inhalt
-    let (handle_width, handle_height) = match win.handle_side {
-        HandleSide::Top => (Length::Fill, Length::Shrink),
-        HandleSide::Left => (Length::Fixed(18.0), Length::Shrink),
-    };
-    let handle = mouse_area(
-        container(grip_pattern(win.handle_side))
-            .width(handle_width)
-            .height(handle_height)
-            .padding(4)
-            .style(|theme: &iced::Theme| container::Style {
-                border: Border {
-                    color: theme.palette().text,
-                    width: 1.0,
-                    radius: 3.0.into(),
-                },
-                ..container::Style::default()
-            }),
-    )
-    .on_press(Message::StartDrag(win.id.clone()));
-
-    // Kopfzeile: Titel links, Schließen-Button (X) rechts oben
-    let close_btn = iced::widget::button(text("X").size(12))
-        .on_press(Message::CloseWindow(win.id.clone()))
-        .padding(2);
-    let header = row![
-        text(&win.title).size(12),
-        iced::widget::horizontal_space(),
-        close_btn,
-    ]
-    .padding(iced::Padding {
-        top: 2.0,
-        right: 6.0,
-        bottom: 2.0,
-        left: 6.0,
-    });
-
-    let content: Element<'a, Message> = if win.id == "address-bar" {
-        row![text_input("URL eingeben...", url_input)
-            .on_input(Message::UrlInputChanged)
-            .on_submit(Message::UrlSubmitted)
-            .size(16)
-            .padding(10)]
-        .spacing(10)
-        .padding(8)
-        .into()
-    } else if win.id == "history" {
-        // History: alle aufgerufenen Seiten, Klick öffnet sie erneut
-        let mut list = column![].spacing(2).padding(4);
-        if history.is_empty() {
-            list = list.push(text("Noch keine Seiten besucht.").size(12));
-        }
-        for entry in history {
-            list = list.push(
-                iced::widget::button(text(&entry.url).size(12))
-                    .on_press(Message::HistoryEntryClicked(entry.url.clone()))
-                    .width(Length::Fill),
-            );
-        }
-        // History-Fenster ist so hoch wie die Liste
-        list.into()
-    } else {
-        container(text(&win.title)).padding(8).into()
-    };
-
-    // Resize-Griff rechts unten (skaliert das Fenster)
-    let resize_grip = mouse_area(
-        container(text(""))
-            .width(Length::Fixed(12.0))
-            .height(Length::Fixed(12.0))
-            .style(|theme: &iced::Theme| container::Style {
-                border: Border {
-                    color: theme.palette().text,
-                    width: 2.0,
-                    radius: 2.0.into(),
-                },
-                ..container::Style::default()
-            }),
-    )
-    .on_press(Message::StartResize(win.id.clone()));
-    let resize_row = row![iced::widget::horizontal_space(), resize_grip];
-
-    let inner: Element<'a, Message> = column![header, content, resize_row].spacing(2).into();
-
-    let body: Element<'a, Message> = match win.handle_side {
-        HandleSide::Top => column![handle, inner].spacing(2).into(),
-        HandleSide::Left => row![handle, inner].spacing(2).into(),
-    };
-
-    container(body)
-        .width(Length::Fixed(win.width))
-        .max_height(win.height)
-        .style(|theme: &iced::Theme| container::Style {
-            background: Some(iced::Background::Color(theme.palette().background)),
-            border: Border {
-                color: theme.palette().text,
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            ..container::Style::default()
-        })
-        .into()
+fn tag_visible(app: &App, el: &DomElement) -> bool {
+    app.is_tag_visible(&el.kind.tag_name())
 }
 
-/// Rendert ein ObjectDOM-Element als Kasten: Rahmen + Padding,
-/// innen Tagname, ID und Klasse als Text, Kinder verschachtelt.
-fn view_element(el: &DomElement) -> Element<'_, Message> {
+/// Ansicht „Umrisse": Elemente als Kästen mit Rahmen + Padding.
+fn view_outline<'a>(el: &'a DomElement, app: &'a App) -> Element<'a, Message> {
+    if !tag_visible(app, el) {
+        // Tag in dieser Ansicht ausgeblendet: nur Kinder rendern
+        let mut col = column![].spacing(4);
+        for child in &el.children {
+            if let Some(child_el) = renderable_child(child, app) {
+                col = col.push(child_el);
+            }
+        }
+        return col.into();
+    }
     let label = format!("<{} >  id={}  class={:?}", el.kind.tag_name(), el.id, el.kind);
     let mut col = column![text(label)].spacing(4).padding(8);
     for child in &el.children {
         match child {
-            DomNode::Element(child_el) => col = col.push(view_element(child_el)),
-            DomNode::Text(t) => col = col.push(text(t.trim().to_string())),
+            DomNode::Element(child_el) => col = col.push(view_outline(child_el, app)),
+            DomNode::Text(t) => {
+                if app.show_content {
+                    col = col.push(text(t.trim().to_string()));
+                }
+            }
         }
     }
     container(col)
@@ -635,4 +860,159 @@ fn view_element(el: &DomElement) -> Element<'_, Message> {
             ..container::Style::default()
         })
         .into()
+}
+
+fn renderable_child<'a>(node: &'a DomNode, app: &'a App) -> Option<Element<'a, Message>> {
+    match node {
+        DomNode::Element(el) => Some(view_outline(el, app)),
+        DomNode::Text(t) if app.show_content => Some(text(t.trim().to_string()).into()),
+        _ => None,
+    }
+}
+
+/// Ansicht „Baum": auf-/zuklappbar wie im Firefox Inspector.
+fn view_tree<'a>(el: &'a DomElement, app: &'a App, depth: usize) -> Element<'a, Message> {
+    if !tag_visible(app, el) {
+        let mut col = column![].spacing(2);
+        for child in &el.children {
+            match child {
+                DomNode::Element(c) => col = col.push(view_tree(c, app, depth)),
+                DomNode::Text(t) if app.show_content => {
+                    col = col.push(text(format!("{}\"{}\"", "  ".repeat(depth), t.trim())).size(12));
+                }
+                _ => {}
+            }
+        }
+        return col.into();
+    }
+    let collapsed = app.collapsed.contains(&el.id);
+    let arrow = if collapsed { "▸" } else { "▾" };
+    let header = row![
+        button(text(arrow).size(11))
+            .on_press(Message::ToggleCollapse(el.id.clone()))
+            .padding(0),
+        text(format!("<{} id={}>", el.kind.tag_name(), el.id)).size(12),
+    ]
+    .spacing(4);
+    let mut col = column![header].spacing(2).padding(iced::Padding {
+        top: 0.0,
+        right: 0.0,
+        bottom: 0.0,
+        left: depth as f32 * 14.0,
+    });
+    if !collapsed {
+        for child in &el.children {
+            match child {
+                DomNode::Element(c) => col = col.push(view_tree(c, app, depth + 1)),
+                DomNode::Text(t) if app.show_content => {
+                    col = col.push(text(format!("{}\"{}\"", "  ".repeat(depth + 1), t.trim())).size(12));
+                }
+                _ => {}
+            }
+        }
+    }
+    col.into()
+}
+
+/// Ansicht „Graph": Knoten (●) mit Verbindungen (└─→).
+fn graph_lines(el: &DomElement, app: &App, depth: usize, out: &mut String) {
+    if !tag_visible(app, el) {
+        for child in &el.children {
+            if let DomNode::Element(c) = child {
+                graph_lines(c, app, depth, out);
+            }
+        }
+        return;
+    }
+    let indent = "  ".repeat(depth);
+    out.push_str(&format!("{}● [{}] <{}>\n", indent, el.id, el.kind.tag_name()));
+    let kids: Vec<&DomElement> = el.children.iter().filter_map(|c| match c {
+        DomNode::Element(e) if tag_visible(app, e) => Some(e),
+        _ => None,
+    }).collect();
+    for (i, c) in kids.iter().enumerate() {
+        let last = i == kids.len() - 1;
+        out.push_str(&format!("{}  {}→\n", indent, if last { "└" } else { "├" }));
+        graph_lines(c, app, depth + 1, out);
+    }
+    if app.show_content {
+        for child in &el.children {
+            if let DomNode::Text(t) = child {
+                if !t.trim().is_empty() {
+                    out.push_str(&format!("{}  \"{}\"\n", indent, t.trim()));
+                }
+            }
+        }
+    }
+}
+
+/// Ansicht „Webseite": normale Text-Darstellung ohne Rahmen.
+fn view_webpage<'a>(el: &'a DomElement, app: &'a App) -> Element<'a, Message> {
+    if !tag_visible(app, el) {
+        let mut col = column![].spacing(6);
+        for child in &el.children {
+            match child {
+                DomNode::Element(c) => col = col.push(view_webpage(c, app)),
+                DomNode::Text(t) if app.show_content => {
+                    col = col.push(text(t.trim().to_string()));
+                }
+                _ => {}
+            }
+        }
+        return col.into();
+    }
+    let tag = el.kind.tag_name();
+    match el.kind {
+        framer::ElementKind::Title => {
+            let txt = el.children.iter().filter_map(|c| match c {
+                DomNode::Text(t) => Some(t.trim().to_string()),
+                _ => None,
+            }).collect::<String>();
+            text(txt).size(24).into()
+        }
+        framer::ElementKind::P => {
+            let mut col = column![].spacing(4);
+            for child in &el.children {
+                match child {
+                    DomNode::Element(c) => col = col.push(view_webpage(c, app)),
+                    DomNode::Text(t) if app.show_content => col = col.push(text(t.trim().to_string())),
+                    _ => {}
+                }
+            }
+            col.into()
+        }
+        framer::ElementKind::Header | framer::ElementKind::Footer => {
+            let mut col = column![].spacing(4);
+            for child in &el.children {
+                if let DomNode::Element(c) = child {
+                    col = col.push(view_webpage(c, app));
+                } else if let DomNode::Text(t) = child {
+                    if app.show_content {
+                        col = col.push(text(t.trim().to_string()).size(14));
+                    }
+                }
+            }
+            container(col.padding(8))
+                .style(|theme: &iced::Theme| container::Style {
+                    border: Border {
+                        color: theme.palette().text,
+                        width: 1.0,
+                        radius: 0.0.into(),
+                    },
+                    ..container::Style::default()
+                })
+                .into()
+        }
+        _ => {
+            let mut col = column![].spacing(6);
+            for child in &el.children {
+                match child {
+                    DomNode::Element(c) => col = col.push(view_webpage(c, app)),
+                    DomNode::Text(t) if app.show_content => col = col.push(text(t.trim().to_string())),
+                    _ => {}
+                }
+            }
+            col.into()
+        }
+    }
 }

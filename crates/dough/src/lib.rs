@@ -83,6 +83,17 @@ impl Dough {
                     _ => false,
                 }
             }
+            BrowserMessage::FocusWindow { window_id } => {
+                // Fenster ans Ende der Liste = Vordergrund (wird zuletzt gerendert)
+                match self.windows.iter().position(|w| &w.id == window_id) {
+                    Some(pos) => {
+                        let w = self.windows.remove(pos);
+                        self.windows.push(w);
+                        true
+                    }
+                    None => false,
+                }
+            }
             BrowserMessage::CloseWindow { window_id } => {
                 let before = self.windows.len();
                 self.windows.retain(|w| &w.id != window_id);

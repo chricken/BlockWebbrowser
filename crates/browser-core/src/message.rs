@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use crate::history::HistoryEntry;
+use crate::view::{ModuleInfo, ViewMode};
 use crate::window::{DockEdge, HandleSide, WindowState};
 
 /// Zentrale Nachricht, die zwischen allen Modulen ausgetauscht wird.
@@ -57,5 +58,47 @@ pub enum BrowserMessage {
     /// history → App: Aktualisierte History (neueste zuerst)
     HistoryUpdated {
         entries: Vec<HistoryEntry>,
+    },
+    /// App → dough: Fenster in den Vordergrund holen (Z-Order)
+    FocusWindow {
+        window_id: String,
+    },
+    /// App → ansicht: Ansichtsmodus setzen
+    SetViewMode {
+        mode: ViewMode,
+    },
+    /// ansicht → App: Aktueller Ansichtsmodus
+    ViewModeChanged {
+        mode: ViewMode,
+    },
+    /// App → ansicht: Inhalte (Textknoten) anzeigen ja/nein
+    SetShowContent {
+        show: bool,
+    },
+    /// ansicht → App: Inhalts-Sichtbarkeit
+    ContentVisibilityChanged {
+        show: bool,
+    },
+    /// App → tagfilter: Tag in bestimmter Ansicht sichtbar schalten
+    SetTagVisible {
+        tag: String,
+        view: ViewMode,
+        visible: bool,
+    },
+    /// App → tagfilter: Alle Tags einer Gruppe in einer Ansicht schalten
+    SetGroupVisible {
+        group: String,
+        view: ViewMode,
+        visible: bool,
+    },
+    /// tagfilter → App: Tag-Sichtbarkeit geändert
+    TagVisibilityChanged {
+        tag: String,
+        view: ViewMode,
+        visible: bool,
+    },
+    /// Modul → App: Modul registrieren (erscheint im Fenster-Menü)
+    RegisterModule {
+        name: String,
     },
 }
