@@ -2,7 +2,7 @@ use address_bar::AddressBar;
 use ansicht::Ansicht;
 use browser_core::{
     BrowserMessage, BrowserModule, DockEdge, HandleSide, HistoryEntry, ModuleInfo, ViewMode,
-    WindowState, ALL_VIEW_MODES,
+    WindowState, ResizeMode, ALL_VIEW_MODES,
 };
 use colorpicker::hsv_to_rgb;
 use dough::Dough;
@@ -166,18 +166,19 @@ impl App {
                 let tx_dough = tx_dough.clone();
                 async move {
                     let all_edges = vec![DockEdge::Top, DockEdge::Bottom, DockEdge::Left, DockEdge::Right];
-                    let mk = |id: &str, title: &str, w: f32, h: f32| BrowserMessage::CreateWindow {
+                    let mk = |id: &str, title: &str, w: f32, h: f32, rm: ResizeMode| BrowserMessage::CreateWindow {
                         window_id: id.to_string(),
                         title: title.to_string(),
                         allowed_edges: all_edges.clone(),
                         handle_side: HandleSide::Left,
                         width: w,
                         height: h,
+                        resize_mode: rm,
                     };
-                    let _ = tx_dough.send(mk("address-bar", "Adressleiste", 320.0, 72.0)).await;
-                    let _ = tx_dough.send(mk("history", "History", 320.0, 320.0)).await;
-                    let _ = tx_dough.send(mk("Ansicht", "Ansicht", 240.0, 200.0)).await;
-                    let _ = tx_dough.send(mk("Tag-Filter", "Tag-Filter", 360.0, 400.0)).await;
+                    let _ = tx_dough.send(mk("address-bar", "Adressleiste", 320.0, 72.0, ResizeMode::Horizontal)).await;
+                    let _ = tx_dough.send(mk("history", "History", 320.0, 320.0, ResizeMode::Both)).await;
+                    let _ = tx_dough.send(mk("Ansicht", "Ansicht", 240.0, 200.0, ResizeMode::Both)).await;
+                    let _ = tx_dough.send(mk("Tag-Filter", "Tag-Filter", 360.0, 400.0, ResizeMode::Both)).await;
                 }
             },
             |_| Message::Noop,
@@ -438,6 +439,7 @@ impl App {
                                 handle_side: HandleSide::Left,
                                 width: 260.0,
                                 height: 330.0,
+                                resize_mode: ResizeMode::Both,
                             })
                             .await;
                         let _ = tx
@@ -509,6 +511,7 @@ impl App {
                                     handle_side: HandleSide::Left,
                                     width: w,
                                     height: h,
+                                    resize_mode: ResizeMode::Both,
                                 })
                                 .await;
                         } else {
@@ -558,8 +561,21 @@ impl App {
                         .discard();
                     }
                     Some(DragMode::Resize(id, start_w, start_h, start_x, start_y)) => {
-                        let nw = (start_w + (x - start_x)).max(100.0);
-                        let nh = (start_h + (y - start_y)).max(40.0);
+                        let mode = self
+                            .windows
+                            .iter()
+                            .find(|w| &w.id == id)
+                            .map(|w| w.resize_mode)
+                            .unwrap_or(ResizeMode::Both);
+                        // nur erlaubte Achsen skalieren
+                        let nw = match mode {
+                            ResizeMode::Vertical => *start_w,
+                            _ => (start_w + (x - start_x)).max(100.0),
+                        };
+                        let nh = match mode {
+                            ResizeMode::Horizontal => *start_h,
+                            _ => (start_h + (y - start_y)).max(40.0),
+                        };
                         if let Some(w) = self.windows.iter_mut().find(|w| &w.id == id) {
                             w.width = nw;
                             w.height = nh;
@@ -581,6 +597,22 @@ impl App {
                 Task::none()
             }
             Message::ReleaseDrag => {
+                // Klick außerhalb des Menüs klappt es zu
+                if self.menu_panel.is_some() {
+                    let (cx, cy) = self.cursor;
+                    let inside = cx >= 8.0 && cx <= 248.0 && cy >= 34.0;
+                    if !inside {
+                        self.menu_panel = None;
+                        let tx = self.tx_menue.clone();
+                        return Task::perform(
+                            async move {
+                                let _ = tx.send(BrowserMessage::ToggleMenuPanel { panel: None }).await;
+                            },
+                            |_| Message::Noop,
+                        )
+                        .discard();
+                    }
+                }
                 if let Some(DragMode::Move(id, _, _)) = self.dragging.take() {
                     if let Some(w) = self.windows.iter().find(|w| w.id == id).cloned() {
                         let (cw, ch) = self.cursor;
@@ -824,8 +856,14 @@ impl App {
                 },
                 ..iced::widget::button::Style::default()
             });
-        let header = row![text(&win.title).size(12), iced::widget::horizontal_space(), close_btn]
-            .padding(iced::Padding { top: 2.0, right: 6.0, bottom: 2.0, left: 6.0 });
+        // Klick auf die Kopfzeile holt das Fenster in den Vordergrund
+        // (nicht um den ganzen Inhalt, damit Eingabefelder klickbar bleiben)
+        let header = mouse_area(
+            row![text(&win.title).size(12), iced::widget::horizontal_space(), close_btn].padding(
+                iced::Padding { top: 2.0, right: 6.0, bottom: 2.0, left: 6.0 },
+            ),
+        )
+        .on_press(Message::FocusWindow(win.id.clone()));
 
         let content: Element<'a, Message> = if win.id == "address-bar" {
             row![text_input("URL eingeben...", &self.url_input)
@@ -859,18 +897,22 @@ impl App {
             container(text(&win.title)).padding(8).into()
         };
 
+        // Resize-Griff rechts unten mit Richtungs-Icon (↔ / ↕ / ⤡ als Canvas)
         let resize_grip = mouse_area(
-            container(text(""))
-                .width(Length::Fixed(12.0))
-                .height(Length::Fixed(12.0))
-                .style(|theme: &iced::Theme| container::Style {
-                    border: Border {
-                        color: theme.palette().text,
-                        width: 2.0,
-                        radius: 2.0.into(),
-                    },
-                    ..container::Style::default()
-                }),
+            container(
+                canvas::Canvas::new(ResizeIcon { mode: win.resize_mode })
+                    .width(Length::Fixed(14.0))
+                    .height(Length::Fixed(14.0)),
+            )
+            .padding(2)
+            .style(|theme: &iced::Theme| container::Style {
+                border: Border {
+                    color: theme.palette().primary,
+                    width: 1.0,
+                    radius: 2.0.into(),
+                },
+                ..container::Style::default()
+            }),
         )
         .on_press(Message::StartResize(win.id.clone()));
         let resize_row = row![iced::widget::horizontal_space(), resize_grip];
@@ -881,23 +923,19 @@ impl App {
             HandleSide::Left => row![handle, inner].spacing(2).into(),
         };
 
-        // Klick auf das Fenster holt es in den Vordergrund
-        mouse_area(
-            container(body)
-                .width(Length::Fixed(win.width))
-                .max_height(win.height)
-                .style(|theme: &iced::Theme| container::Style {
-                    background: Some(iced::Background::Color(theme.palette().background)),
-                    border: Border {
-                        color: theme.palette().text,
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    ..container::Style::default()
-                }),
-        )
-        .on_press(Message::FocusWindow(win.id.clone()))
-        .into()
+        container(body)
+            .width(Length::Fixed(win.width))
+            .max_height(win.height)
+            .style(|theme: &iced::Theme| container::Style {
+                background: Some(iced::Background::Color(theme.palette().background)),
+                border: Border {
+                    color: theme.palette().text,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..container::Style::default()
+            })
+            .into()
     }
 
     /// Inhalt des Ansicht-Fensters: 4 Ansichts-Radios + Inhalts-Haken.
@@ -1366,5 +1404,70 @@ fn window_id_for_module(name: &str) -> String {
         "Adressleiste" => "address-bar".to_string(),
         "History" => "history".to_string(),
         other => other.to_string(),
+    }
+}
+
+/// Richtungs-Icon für den Resize-Griff: ↔ horizontal, ↕ vertikal, ⤡ beides (als Linien gezeichnet).
+struct ResizeIcon {
+    mode: ResizeMode,
+}
+
+impl canvas::Program<Message> for ResizeIcon {
+    type State = ();
+
+    fn update(
+        &self,
+        _state: &mut Self::State,
+        _event: canvas::Event,
+        _bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> (event::Status, Option<Message>) {
+        (event::Status::Ignored, None)
+    }
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        use iced::widget::canvas::{Frame, Path};
+        let mut frame = Frame::new(renderer, bounds.size());
+        let c = theme.palette().primary;
+        let w = bounds.width;
+        let h = bounds.height;
+        let mut line = |x0: f32, y0: f32, x1: f32, y1: f32| {
+            frame.stroke(
+                &Path::line(iced::Point::new(x0, y0), iced::Point::new(x1, y1)),
+                canvas::Stroke::default().with_color(c).with_width(1.5),
+            );
+        };
+        match self.mode {
+            ResizeMode::Horizontal => {
+                // ↔
+                line(1.0, h / 2.0, w - 1.0, h / 2.0);
+                line(3.0, h / 2.0 - 2.5, 1.0, h / 2.0);
+                line(3.0, h / 2.0 + 2.5, 1.0, h / 2.0);
+                line(w - 3.0, h / 2.0 - 2.5, w - 1.0, h / 2.0);
+                line(w - 3.0, h / 2.0 + 2.5, w - 1.0, h / 2.0);
+            }
+            ResizeMode::Vertical => {
+                // ↕
+                line(w / 2.0, 1.0, w / 2.0, h - 1.0);
+                line(w / 2.0 - 2.5, 3.0, w / 2.0, 1.0);
+                line(w / 2.0 + 2.5, 3.0, w / 2.0, 1.0);
+                line(w / 2.0 - 2.5, h - 3.0, w / 2.0, h - 1.0);
+                line(w / 2.0 + 2.5, h - 3.0, w / 2.0, h - 1.0);
+            }
+            ResizeMode::Both => {
+                // ⤡ (diagonal mit Pfeilspitze)
+                line(1.0, h - 1.0, w - 1.0, 1.0);
+                line(w - 5.0, 1.0, w - 1.0, 1.0);
+                line(w - 1.0, 5.0, w - 1.0, 1.0);
+            }
+        }
+        vec![frame.into_geometry()]
     }
 }

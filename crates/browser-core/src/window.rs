@@ -16,6 +16,14 @@ pub enum HandleSide {
     Left,
 }
 
+/// In welchen Richtungen ein Fenster skaliert werden darf.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResizeMode {
+    Horizontal,
+    Vertical,
+    Both,
+}
+
 /// Zustand eines dough-Fensters, wie er an die App gemeldet wird.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WindowState {
@@ -27,6 +35,7 @@ pub struct WindowState {
     /// Größe des Fensters (skalierbar per Resize-Griff)
     pub width: f32,
     pub height: f32,
+    pub resize_mode: ResizeMode,
     /// angedockte Kante, sonst schwebend
     pub docked: Option<DockEdge>,
     /// Kanten, an die dieses Fenster andocken darf

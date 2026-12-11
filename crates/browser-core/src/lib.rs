@@ -8,4 +8,4 @@ pub use history::HistoryEntry;
 pub use message::BrowserMessage;
 pub use module::BrowserModule;
 pub use view::{ModuleInfo, ViewMode, ALL_VIEW_MODES};
-pub use window::{DockEdge, HandleSide, WindowState};
+pub use window::{DockEdge, HandleSide, ResizeMode, WindowState};

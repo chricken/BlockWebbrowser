@@ -25,6 +25,7 @@ impl Dough {
                 handle_side,
                 width,
                 height,
+                resize_mode,
             } => {
                 if self.windows.iter().any(|w| &w.id == window_id) {
                     return false;
@@ -36,6 +37,7 @@ impl Dough {
                     y: 60.0,
                     width: *width,
                     height: *height,
+                    resize_mode: *resize_mode,
                     docked: None,
                     allowed_edges: allowed_edges.clone(),
                     handle_side: *handle_side,
@@ -146,6 +148,7 @@ mod tests {
             handle_side: HandleSide::Top,
             width: 320.0,
             height: 120.0,
+            resize_mode: browser_core::ResizeMode::Both,
         }
     }
 

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use crate::history::HistoryEntry;
 use crate::view::{ModuleInfo, ViewMode};
-use crate::window::{DockEdge, HandleSide, WindowState};
+use crate::window::{DockEdge, HandleSide, ResizeMode, WindowState};
 
 /// Zentrale Nachricht, die zwischen allen Modulen ausgetauscht wird.
 /// Jedes Modul kann diese enum-Varianten senden und empfangen.
@@ -25,6 +25,7 @@ pub enum BrowserMessage {
         handle_side: HandleSide,
         width: f32,
         height: f32,
+        resize_mode: ResizeMode,
     },
     /// App → dough: Fenstergröße ändern (Resize-Griff)
     ResizeWindow {
