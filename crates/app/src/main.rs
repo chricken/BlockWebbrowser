@@ -1,7 +1,10 @@
 mod app;
 
+use app::App;
+
 fn main() -> iced::Result {
-    iced::application("Block Webbrowser", app::App::update, app::App::view)
-        .subscription(app::App::subscription)
-        .run_with(app::App::new)
+    iced::application("Block Webbrowser", App::update, App::view)
+        .subscription(App::subscription)
+        .theme(App::theme)
+        .run_with(App::new)
 }

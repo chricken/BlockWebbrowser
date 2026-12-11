@@ -4,11 +4,13 @@ use browser_core::{
     BrowserMessage, BrowserModule, DockEdge, HandleSide, HistoryEntry, ModuleInfo, ViewMode,
     WindowState, ALL_VIEW_MODES,
 };
+use colorpicker::hsv_to_rgb;
 use dough::Dough;
 use framer::{DomElement, DomNode, Framer, ObjectDocument};
 use history::History;
-use iced::widget::{button, checkbox, column, container, mouse_area, radio, row, scrollable, stack, text, text_input};
-use iced::{event, mouse, window, Border, Element, Length, Padding, Subscription, Task};
+use iced::widget::{button, canvas, checkbox, column, container, mouse_area, radio, row, scrollable, slider, stack, text, text_input};
+use iced::{event, mouse, window, Border, Color, Element, Length, Padding, Rectangle, Shadow, Subscription, Task, Vector};
+use menue::Menue;
 use std::collections::{HashMap, HashSet};
 use tagfilter::TAG_GROUPS;
 use tokio::sync::mpsc;
@@ -27,6 +29,8 @@ pub struct App {
     tx_hist: mpsc::Sender<BrowserMessage>,
     tx_ans: mpsc::Sender<BrowserMessage>,
     tx_tagf: mpsc::Sender<BrowserMessage>,
+    tx_menue: mpsc::Sender<BrowserMessage>,
+    tx_cp: mpsc::Sender<BrowserMessage>,
     windows: Vec<WindowState>,
     history: Vec<HistoryEntry>,
     // Ansichts-Zustand (gespiegelt aus den Modulen ansicht/tagfilter)
@@ -36,7 +40,12 @@ pub struct App {
     collapsed: HashSet<String>,
     // Fenster-Menü
     modules: Vec<ModuleInfo>,
-    menu_open: bool,
+    menu_panel: Option<String>,
+    // Primärfarbe + Colorpicker-State
+    primary_color: [u8; 3],
+    wheel_hue: f32,
+    wheel_sat: f32,
+    wheel_bright: f32,
     cursor: (f32, f32),
     window_size: (f32, f32),
     dragging: Option<DragMode>,
@@ -65,8 +74,14 @@ pub enum Message {
     SetShowContent(bool),
     SetTagVisible { tag: String, view: ViewMode, visible: bool },
     SetGroupVisible { group: String, view: ViewMode, visible: bool },
-    ToggleWindowMenu,
+    ToggleMenuPanel(String),
+    MenuPanelChanged(Option<String>),
     ModuleToggled { name: String, enabled: bool },
+    OpenColorPicker,
+    ColorPickerOpened,
+    PrimaryColorChanged { r: u8, g: u8, b: u8 },
+    WheelPicked { hue: f32, sat: f32 },
+    BrightnessChanged(f32),
     ToggleCollapse(String),
     StartDrag(String),
     StartResize(String),
@@ -86,6 +101,8 @@ impl App {
         let (tx_hist, rx_hist) = mpsc::channel::<BrowserMessage>(32);
         let (tx_ans, rx_ans) = mpsc::channel::<BrowserMessage>(32);
         let (tx_tagf, rx_tagf) = mpsc::channel::<BrowserMessage>(32);
+        let (tx_menue, rx_menue) = mpsc::channel::<BrowserMessage>(32);
+        let (tx_cp, rx_cp) = mpsc::channel::<BrowserMessage>(32);
         let (tx_app, rx_app) = mpsc::channel::<BrowserMessage>(32);
 
         let bar_task = Task::perform(
@@ -129,6 +146,20 @@ impl App {
         )
         .discard();
 
+        let tx_app_menue = tx_app.clone();
+        let menue_task = Task::perform(
+            async move { Menue::new().run(rx_menue, tx_app_menue).await },
+            |_| Message::Noop,
+        )
+        .discard();
+
+        let tx_app_cp = tx_app.clone();
+        let colorpicker_task = Task::perform(
+            async move { colorpicker::ColorPicker::new().run(rx_cp, tx_app_cp).await },
+            |_| Message::Noop,
+        )
+        .discard();
+
         // dough-Fenster anlegen
         let create_window_task = Task::perform(
             {
@@ -165,6 +196,11 @@ impl App {
                     Some(Message::TagVisibilityChanged { tag, view, visible })
                 }
                 BrowserMessage::RegisterModule { name } => Some(Message::RegisterModule(name)),
+                BrowserMessage::MenuPanelChanged { panel } => Some(Message::MenuPanelChanged(panel)),
+                BrowserMessage::ColorPickerOpened => Some(Message::ColorPickerOpened),
+                BrowserMessage::PrimaryColorChanged { r, g, b } => {
+                    Some(Message::PrimaryColorChanged { r, g, b })
+                }
                 _ => None,
             }
         });
@@ -178,14 +214,23 @@ impl App {
             tx_hist,
             tx_ans,
             tx_tagf,
+            tx_menue,
+            tx_cp,
             windows: Vec::new(),
             history: Vec::new(),
             mode: ViewMode::Outline,
             show_content: true,
             tag_vis: HashMap::new(),
             collapsed: HashSet::new(),
-            modules: Vec::new(),
-            menu_open: false,
+            modules: vec![
+                ModuleInfo { name: "Adressleiste".to_string(), enabled: true },
+                ModuleInfo { name: "History".to_string(), enabled: true },
+            ],
+            menu_panel: None,
+            primary_color: [70, 130, 230],
+            wheel_hue: 210.0,
+            wheel_sat: 0.7,
+            wheel_bright: 0.9,
             cursor: (0.0, 0.0),
             window_size: (800.0, 600.0),
             dragging: None,
@@ -201,6 +246,8 @@ impl App {
                 history_task,
                 ansicht_task,
                 tagfilter_task,
+                menue_task,
+                colorpicker_task,
                 create_window_task,
             ]),
         )
@@ -344,9 +391,94 @@ impl App {
                 )
                 .discard()
             }
-            Message::ToggleWindowMenu => {
-                self.menu_open = !self.menu_open;
+            Message::ToggleMenuPanel(panel) => {
+                let tx = self.tx_menue.clone();
+                Task::perform(
+                    async move {
+                        let _ = tx
+                            .send(BrowserMessage::ToggleMenuPanel {
+                                panel: Some(panel),
+                            })
+                            .await;
+                    },
+                    |_| Message::Noop,
+                )
+                .discard()
+            }
+            Message::MenuPanelChanged(panel) => {
+                self.menu_panel = panel;
                 Task::none()
+            }
+            Message::OpenColorPicker => {
+                let tx = self.tx_cp.clone();
+                Task::perform(
+                    async move {
+                        let _ = tx.send(BrowserMessage::OpenColorPicker).await;
+                    },
+                    |_| Message::Noop,
+                )
+                .discard()
+            }
+            Message::ColorPickerOpened => {
+                // Colorpicker als zentriertes Modal-Fenster (nicht andockbar)
+                let (ww, wh) = self.window_size;
+                let tx = self.tx_dough.clone();
+                Task::perform(
+                    async move {
+                        let _ = tx
+                            .send(BrowserMessage::CreateWindow {
+                                window_id: "Colorpicker".to_string(),
+                                title: "Primärfarbe".to_string(),
+                                allowed_edges: vec![],
+                                handle_side: HandleSide::Left,
+                                width: 260.0,
+                                height: 330.0,
+                            })
+                            .await;
+                        let _ = tx
+                            .send(BrowserMessage::MoveWindow {
+                                window_id: "Colorpicker".to_string(),
+                                x: ((ww - 260.0) / 2.0).max(0.0),
+                                y: ((wh - 330.0) / 2.0).max(0.0),
+                            })
+                            .await;
+                    },
+                    |_| Message::Noop,
+                )
+                .discard()
+            }
+            Message::PrimaryColorChanged { r, g, b } => {
+                self.primary_color = [r, g, b];
+                Task::none()
+            }
+            Message::WheelPicked { hue, sat } => {
+                self.wheel_hue = hue;
+                self.wheel_sat = sat;
+                let (r, g, b) = hsv_to_rgb(hue, sat, self.wheel_bright);
+                self.primary_color = [r, g, b];
+                let tx = self.tx_cp.clone();
+                Task::perform(
+                    async move {
+                        let _ = tx
+                            .send(BrowserMessage::SetWheelColor { hue, sat })
+                            .await;
+                    },
+                    |_| Message::Noop,
+                )
+                .discard()
+            }
+            Message::BrightnessChanged(bright) => {
+                self.wheel_bright = bright;
+                let (r, g, b) = hsv_to_rgb(self.wheel_hue, self.wheel_sat, bright);
+                self.primary_color = [r, g, b];
+                let tx = self.tx_cp.clone();
+                Task::perform(
+                    async move {
+                        let _ = tx.send(BrowserMessage::SetBrightness { bright }).await;
+                    },
+                    |_| Message::Noop,
+                )
+                .discard()
             }
             Message::ModuleToggled { name, enabled } => {
                 if let Some(m) = self.modules.iter_mut().find(|m| m.name == name) {
@@ -358,6 +490,8 @@ impl App {
                         if enabled {
                             let all_edges = vec![DockEdge::Top, DockEdge::Bottom, DockEdge::Left, DockEdge::Right];
                             let (w, h) = match name.as_str() {
+                                "Adressleiste" => (320.0, 72.0),
+                                "History" => (320.0, 320.0),
                                 "Ansicht" => (240.0, 200.0),
                                 "Tag-Filter" => (360.0, 400.0),
                                 _ => (300.0, 150.0),
@@ -522,27 +656,11 @@ impl App {
 
     pub fn view(&self) -> Element<'_, Message> {
         // Menüzeile oben
-        let mut menu = row![button(text("Fenster")).on_press(Message::ToggleWindowMenu)].spacing(8);
-        if self.menu_open {
-            let mut panel = column![].spacing(4).padding(8);
-            for m in &self.modules {
-                panel = panel.push(
-                    checkbox(&m.name, m.enabled).on_toggle(move |on| Message::ModuleToggled {
-                        name: m.name.clone(),
-                        enabled: on,
-                    }),
-                );
-            }
-            menu = menu.push(container(panel).style(|theme: &iced::Theme| container::Style {
-                background: Some(iced::Background::Color(theme.palette().background)),
-                border: Border {
-                    color: theme.palette().text,
-                    width: 1.0,
-                    radius: 4.0.into(),
-                },
-                ..container::Style::default()
-            }));
-        }
+        let menu = row![
+            button(text("Fenster")).on_press(Message::ToggleMenuPanel("Fenster".to_string())),
+            button(text("Ansicht")).on_press(Message::ToggleMenuPanel("Ansicht".to_string())),
+        ]
+        .spacing(8);
 
         // Fenster nach Dock-Position aufteilen
         let mut top = row![].spacing(4);
@@ -574,6 +692,66 @@ impl App {
         let base = column![menu, top, middle, bottom].spacing(4).padding(10);
 
         let mut layers: Vec<Element<'_, Message>> = vec![base.into()];
+
+        // Ausgeklapptes Menü-Panel als Overlay über allem, mit leichtem Schatten
+        if let Some(panel) = &self.menu_panel {
+            let content: Element<'_, Message> = match panel.as_str() {
+                "Fenster" => {
+                    let mut col = column![text("Module").size(13)].spacing(4).padding(8);
+                    for m in &self.modules {
+                        col = col.push(
+                            checkbox(&m.name, m.enabled).on_toggle(move |on| {
+                                Message::ModuleToggled {
+                                    name: m.name.clone(),
+                                    enabled: on,
+                                }
+                            }),
+                        );
+                    }
+                    col.into()
+                }
+                "Ansicht" => column![
+                    text("Ansicht").size(13),
+                    button(text("Primärfarbe")).on_press(Message::OpenColorPicker),
+                ]
+                .spacing(6)
+                .padding(8)
+                .into(),
+                _ => text(panel).into(),
+            };
+            layers.push(
+                container(
+                    container(content)
+                        .width(Length::Fixed(240.0))
+                        .style(|theme: &iced::Theme| container::Style {
+                            background: Some(iced::Background::Color(theme.palette().background)),
+                            border: Border {
+                                color: theme.palette().text,
+                                width: 1.0,
+                                radius: 4.0.into(),
+                            },
+                            shadow: Shadow {
+                                color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+                                offset: Vector::new(0.0, 3.0),
+                                blur_radius: 10.0,
+                            },
+                            ..container::Style::default()
+                        }),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(Padding {
+                    top: 34.0,
+                    left: 8.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                })
+                .align_x(iced::alignment::Horizontal::Left)
+                .align_y(iced::alignment::Vertical::Top)
+                .into(),
+            );
+        }
+
         for w in floating {
             layers.push(
                 container(self.view_window(w))
@@ -609,9 +787,10 @@ impl App {
     }
 
     fn view_window<'a>(&'a self, win: &'a WindowState) -> Element<'a, Message> {
+        // Anfasser nimmt die gesamte Höhe (links) bzw. Breite (oben) des Fensters ein
         let (handle_width, handle_height) = match win.handle_side {
             HandleSide::Top => (Length::Fill, Length::Shrink),
-            HandleSide::Left => (Length::Fixed(18.0), Length::Shrink),
+            HandleSide::Left => (Length::Fixed(18.0), Length::Fill),
         };
         let handle = mouse_area(
             container(grip_pattern(win.handle_side))
@@ -629,9 +808,18 @@ impl App {
         )
         .on_press(Message::StartDrag(win.id.clone()));
 
-        let close_btn = button(text("X").size(12))
+        // kreisförmiger Schließen-Button
+        let close_btn = button(text("X").size(11))
             .on_press(Message::CloseWindow(win.id.clone()))
-            .padding(2);
+            .padding(5)
+            .style(|theme: &iced::Theme, _status| iced::widget::button::Style {
+                background: Some(iced::Background::Color(theme.palette().primary)),
+                border: Border {
+                    radius: 999.0.into(),
+                    ..Border::default()
+                },
+                ..iced::widget::button::Style::default()
+            });
         let header = row![text(&win.title).size(12), iced::widget::horizontal_space(), close_btn]
             .padding(iced::Padding { top: 2.0, right: 6.0, bottom: 2.0, left: 6.0 });
 
@@ -661,6 +849,8 @@ impl App {
             self.view_ansicht_panel()
         } else if win.id == "Tag-Filter" {
             self.view_tagfilter_panel()
+        } else if win.id == "Colorpicker" {
+            self.view_colorpicker_panel()
         } else {
             container(text(&win.title)).padding(8).into()
         };
@@ -776,7 +966,48 @@ impl App {
         scrollable(col).height(Length::Fill).into()
     }
 
+    /// Colorpicker-Modal: Farbrad (Canvas) + Helligkeits-Slider + Vorschau.
+    fn view_colorpicker_panel<'a>(&'a self) -> Element<'a, Message> {
+        let wheel = canvas::Canvas::new(Wheel {
+            hue: self.wheel_hue,
+            sat: self.wheel_sat,
+            bright: self.wheel_bright,
+        })
+        .width(Length::Fixed(200.0))
+        .height(Length::Fixed(200.0));
+        let [r, g, b] = self.primary_color;
+        let preview = container(text(""))
+            .width(Length::Fixed(40.0))
+            .height(Length::Fixed(20.0))
+            .style(move |_t: &iced::Theme| container::Style {
+                background: Some(iced::Background::Color(Color::from_rgb8(r, g, b))),
+                border: Border {
+                    color: Color::BLACK,
+                    width: 1.0,
+                    radius: 3.0.into(),
+                },
+                ..container::Style::default()
+            });
+        column![
+            wheel,
+            row![text("Helligkeit").size(12), slider(0.0..=1.0, self.wheel_bright, Message::BrightnessChanged).width(Length::Fill)].spacing(8),
+            row![preview, text(format!("#{:02X}{:02X}{:02X}", r, g, b)).size(12)].spacing(8),
+        ]
+        .spacing(8)
+        .padding(8)
+        .align_x(iced::alignment::Horizontal::Center)
+        .into()
+    }
+
     /// Rendert das ObjectDocument in der aktuellen Ansicht.
+    /// Theme mit dynamischer Primärfarbe (für alle aktiven Elemente).
+    pub fn theme(&self) -> iced::Theme {
+        let mut palette = iced::Theme::Dark.palette();
+        let [r, g, b] = self.primary_color;
+        palette.primary = Color::from_rgb8(r, g, b);
+        iced::Theme::custom("block".to_string(), palette)
+    }
+
     fn view_document<'a>(&'a self, root: &'a DomElement) -> Element<'a, Message> {
         match self.mode {
             ViewMode::Outline => view_outline(root, self),
@@ -799,7 +1030,7 @@ fn grip_dot<'a>() -> container::Container<'a, Message> {
         .width(Length::Fixed(3.0))
         .height(Length::Fixed(3.0))
         .style(|t: &iced::Theme| container::Style {
-            background: Some(iced::Background::Color(t.palette().text)),
+            background: Some(iced::Background::Color(t.palette().primary)),
             ..container::Style::default()
         })
 }
@@ -1014,5 +1245,91 @@ fn view_webpage<'a>(el: &'a DomElement, app: &'a App) -> Element<'a, Message> {
             }
             col.into()
         }
+    }
+}
+
+/// Farbrad: zeichnet HSV-Kreis; Klick wählt Hue (Winkel) + Saturation (Radius).
+struct Wheel {
+    hue: f32,
+    sat: f32,
+    bright: f32,
+}
+
+impl canvas::Program<Message> for Wheel {
+    type State = ();
+
+    fn update(
+        &self,
+        _state: &mut Self::State,
+        event: canvas::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> (event::Status, Option<Message>) {
+        if let canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) = event {
+            if let Some(pos) = cursor.position_in(bounds) {
+                let c = bounds.center();
+                let max_r = bounds.width.min(bounds.height) / 2.0 - 6.0;
+                let dx = pos.x - c.x;
+                let dy = pos.y - c.y;
+                let r = (dx * dx + dy * dy).sqrt();
+                if r <= max_r && max_r > 0.0 {
+                    let hue = (dy.atan2(dx).to_degrees() + 360.0) % 360.0;
+                    let sat = (r / max_r).min(1.0);
+                    return (
+                        event::Status::Captured,
+                        Some(Message::WheelPicked { hue, sat }),
+                    );
+                }
+            }
+        }
+        (event::Status::Ignored, None)
+    }
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        use iced::widget::canvas::{Frame, Path};
+        let mut frame = Frame::new(renderer, bounds.size());
+        let c = bounds.center();
+        let max_r = bounds.width.min(bounds.height) / 2.0 - 6.0;
+        const SEGMENTS: usize = 72;
+        const RINGS: usize = 10;
+        for i in 0..SEGMENTS {
+            let a0 = i as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
+            let a1 = (i + 1) as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
+            let hue = i as f32 / SEGMENTS as f32 * 360.0;
+            for ring in 0..RINGS {
+                let r0 = max_r * ring as f32 / RINGS as f32;
+                let r1 = max_r * (ring + 1) as f32 / RINGS as f32;
+                let sat = (ring as f32 + 0.5) / RINGS as f32;
+                let (r, g, b) = hsv_to_rgb(hue, sat, self.bright);
+                let path = Path::new(|p| {
+                    p.move_to(c);
+                    p.line_to(iced::Point::new(c.x + r0 * a0.cos(), c.y + r0 * a0.sin()));
+                    p.line_to(iced::Point::new(c.x + r1 * a1.cos(), c.y + r1 * a1.sin()));
+                    p.close();
+                });
+                frame.fill(
+                    &path,
+                    Color::from_rgb8(r, g, b),
+                );
+            }
+        }
+        // Marker der aktuellen Auswahl
+        let a = self.hue.to_radians();
+        let rr = max_r * self.sat;
+        frame.fill(
+            &Path::circle(
+                iced::Point::new(c.x + rr * a.cos(), c.y + rr * a.sin()),
+                5.0,
+            ),
+            Color::WHITE,
+        );
+        vec![frame.into_geometry()]
     }
 }

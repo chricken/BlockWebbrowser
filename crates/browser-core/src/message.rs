@@ -101,4 +101,31 @@ pub enum BrowserMessage {
     RegisterModule {
         name: String,
     },
+    /// App → menue: Menü-Panel umschalten (z. B. "Fenster", "Ansicht"); None = zu
+    ToggleMenuPanel {
+        panel: Option<String>,
+    },
+    /// menue → App: aktuell geöffnetes Menü-Panel
+    MenuPanelChanged {
+        panel: Option<String>,
+    },
+    /// App → colorpicker: Colorpicker-Modal öffnen
+    OpenColorPicker,
+    /// colorpicker → App: Modal geöffnet (App legt dough-Fenster an)
+    ColorPickerOpened,
+    /// App → colorpicker: Farbe aus Farbrad gewählt
+    SetWheelColor {
+        hue: f32,
+        sat: f32,
+    },
+    /// App → colorpicker: Helligkeit geändert
+    SetBrightness {
+        bright: f32,
+    },
+    /// colorpicker → App: Primärfarbe geändert
+    PrimaryColorChanged {
+        r: u8,
+        g: u8,
+        b: u8,
+    },
 }
